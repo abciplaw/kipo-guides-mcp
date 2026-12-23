@@ -1,0 +1,1735 @@
+"""Multi-format official KIPO IP regulations parser & data_guides builder.
+
+Supports:
+  - PDF with embedded bookmarks (`patent_exam`, `patent_tech_guide`, `trial_manual`)
+  - PDF with KIPO 5-6 digit page codes (`tm_exam`)
+  - PDF specialized classification tables (`tm_similar_criteria`, `tm_service_guide`, `design_articles_2026`)
+  - General / statutory PDFs (`design_exam`, `registration_manual`, `pct_guide`, `pct_isa_ipea`, `hague_agreement`, etc.)
+  - Broken-CMap / outlined-font PDFs recovered via built-in Windows Korean OCR (`win_ocr.py`, tagged explicitly!)
+  - Native HWPX (`zipfile` + `xml.etree.ElementTree`, zero external deps)
+  - Native OLE HWP5 (`olefile` + `zlib` BodyText binary stream)
+  - Native DOCX (`zipfile` + `word/document.xml`)
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import struct
+import xml.etree.ElementTree as ET
+import zipfile
+import zlib
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from .downloader import DEFAULT_GUIDES_DIR, DEFAULT_RAW_DIR, PROJECT_ROOT
+from .trademark_special import (
+    _clean_ws,
+    _write_json,
+    normalize_class_no,
+    parse_tm_exam_doc,
+    parse_tm_service_guide_doc,
+    parse_tm_similar_criteria_doc,
+)
+from .win_ocr import ocr_pdf_with_cache, ocr_specific_pages_with_cache
+
+KST = timezone(timedelta(hours=9))
+
+
+# =============================================================================
+# Text Quality Gate
+# =============================================================================
+
+
+def assess_text_quality(text: str) -> dict[str, Any]:
+    s = re.sub(r"\s+", "", text)
+    n = len(s)
+    if n == 0:
+        return {"len": 0, "ko_pct": 0.0, "en_pct": 0.0, "weird_pct": 0.0, "clean": False, "reason": "empty"}
+    ko = len(re.findall(r"[\uAC00-\uD7A3]", s))
+    en_num = len(re.findall(r"[A-Za-z0-9]", s))
+    normal = len(
+        re.findall(
+            r"[\uAC00-\uD7A3\u4E00-\u9FFFA-Za-z0-9.,;:!?()\[\]{}<>\"'`~@#$%^&*_+=|\\/·ㆍ\-–—◦○●•①-⑳「」『』【】《》〈〉§%★☆※△▲□■◇◈⇒→←↑↓×÷±≤≥°℃]",
+            s,
+        )
+    )
+    weird = n - normal
+    ko_pct = round(ko / n * 100.0, 1)
+    en_pct = round(en_num / n * 100.0, 1)
+    weird_pct = round(weird / n * 100.0, 1)
+    punct_runs = len(re.findall(r"[!\"#$%&'()*+,\-./:;<=>?@]{5,}", text))
+
+    clean = True
+    reason = "ok"
+    if n < 30:
+        clean, reason = False, "tiny"
+    elif ko_pct < 12.0 and en_pct < 35.0:
+        clean, reason = False, "broken_cmap_low_ko_en"
+    elif weird_pct > 25.0:
+        clean, reason = False, "broken_cmap_high_weird"
+    elif punct_runs >= 15 and ko_pct < 25.0:
+        clean, reason = False, "broken_cmap_punct_runs"
+    return {"len": n, "ko_pct": ko_pct, "en_pct": en_pct, "weird_pct": weird_pct, "clean": clean, "reason": reason}
+
+
+# =============================================================================
+# Native HWPX, OLE HWP, DOCX Extractors
+# =============================================================================
+
+
+def _collect_direct_text(elem: ET.Element, stop_tags: set[str]) -> str:
+    """Collect text under a <p> element without descending into nested <p>/<table>/<txbxContent>."""
+    parts: list[str] = []
+
+    def _walk(node: ET.Element, is_root: bool = False) -> None:
+        tag = node.tag.split("}")[-1]
+        if not is_root and tag in stop_tags:
+            return
+        if tag == "t" and node.text:
+            parts.append(node.text)
+            return
+        if tag == "tab":
+            parts.append(" ")
+            return
+        if tag in ("lineBreak", "br"):
+            parts.append("\n")
+            return
+        for child in node:
+            _walk(child, False)
+
+    _walk(elem, True)
+    return re.sub(r"[ \t]+", " ", "".join(parts)).strip()
+
+
+def extract_hwpx_text(path: Path) -> str:
+    """Extract 1.00x clean reading-order paragraphs and tables from an HWPX ZIP archive (zero nested-<p> duplication)."""
+    out_lines: list[str] = []
+    stop_in_p = {"p", "tbl", "subList", "drawText", "container", "rect", "ellipse", "polygon", "curve", "connectLine"}
+
+    def _walk_node(node: ET.Element) -> None:
+        tag = node.tag.split("}")[-1]
+        if tag == "tbl":
+            for tr in node:
+                if tr.tag.split("}")[-1] != "tr":
+                    continue
+                cell_texts: list[str] = []
+                for tc in tr:
+                    if tc.tag.split("}")[-1] != "tc":
+                        continue
+                    c_lines: list[str] = []
+                    for sub in tc.iter():
+                        if sub.tag.split("}")[-1] == "p":
+                            pt = _collect_direct_text(sub, stop_in_p)
+                            if pt:
+                                c_lines.append(pt)
+                    cell_val = " ".join(c_lines).strip()
+                    if cell_val:
+                        cell_texts.append(cell_val)
+                if cell_texts:
+                    out_lines.append(" | ".join(cell_texts))
+            return
+        if tag == "p":
+            txt = _collect_direct_text(node, stop_in_p)
+            if txt:
+                out_lines.append(txt)
+            # Still walk any nested tables/textboxes inside this <p> ONCE (without re-emitting outer text)
+            for child in node:
+                ctag = child.tag.split("}")[-1]
+                if ctag in ("run", "r"):
+                    for gchild in child:
+                        if gchild.tag.split("}")[-1] in stop_in_p:
+                            _walk_node(gchild)
+                elif ctag in stop_in_p:
+                    _walk_node(child)
+            return
+        for child in node:
+            _walk_node(child)
+
+    with zipfile.ZipFile(path, "r") as zf:
+        sec_names = sorted(n for n in zf.namelist() if re.match(r"^Contents/section\d+\.xml$", n, re.I))
+        for sn in sec_names:
+            root = ET.fromstring(zf.read(sn))
+            _walk_node(root)
+
+    return _clean_ws("\n".join(out_lines))
+
+
+def extract_ole_hwp_text(path: Path) -> str:
+    """Extract clean UTF-16LE paragraph text from an OLE HWP5 binary document."""
+    import olefile
+
+    out: list[str] = []
+    with olefile.OleFileIO(str(path)) as ole:
+        header = ole.openstream("FileHeader").read()
+        compressed = bool(header[36] & 1)
+        sec_names = sorted([e for e in ole.listdir() if e[0] == "BodyText"])
+        for sn in sec_names:
+            raw = ole.openstream(sn).read()
+            data = zlib.decompress(raw, -15) if compressed else raw
+            i = 0
+            while i + 4 <= len(data):
+                hdr = struct.unpack_from("<I", data, i)[0]
+                tag_id = hdr & 0x3FF
+                size = (hdr >> 20) & 0xFFF
+                i += 4
+                if size == 0xFFF:
+                    size = struct.unpack_from("<I", data, i)[0]
+                    i += 4
+                payload = data[i : i + size]
+                i += size
+                if tag_id == 67:  # HWPTAG_PARA_TEXT
+                    j = 0
+                    chars: list[str] = []
+                    while j + 2 <= len(payload):
+                        code = struct.unpack_from("<H", payload, j)[0]
+                        if code in (1, 2, 3, 11, 12, 14, 15, 16, 17, 18, 21, 22, 23):
+                            j += 16
+                        elif code in (0, 4, 5, 6, 7, 8, 9, 10, 13, 19, 20, 24, 25, 26, 27, 28, 29, 30, 31):
+                            if code in (10, 13):
+                                chars.append("\n")
+                            elif code == 9:
+                                chars.append(" ")
+                            j += 2
+                        elif 0xD800 <= code <= 0xDFFF:
+                            # Skip lone UTF-16 surrogate code units in HWP5 control streams
+                            j += 2
+                        else:
+                            chars.append(chr(code))
+                            j += 2
+                    line = re.sub(r"[ \t]+", " ", "".join(chars)).strip()
+                    if line:
+                        out.append(line)
+    return _clean_ws("\n".join(out))
+
+
+def extract_docx_text(path: Path) -> str:
+    """Extract 1.00x clean paragraphs and tables from a DOCX archive (zero nested-<p>/textbox duplication)."""
+    out_lines: list[str] = []
+    stop_in_p = {"p", "tbl", "txbxContent", "Fallback"}
+
+    def _walk_node(node: ET.Element) -> None:
+        tag = node.tag.split("}")[-1]
+        if tag == "Fallback":
+            # Avoid duplicate mc:AlternateContent Fallback copy of textboxes
+            return
+        if tag == "tbl":
+            for tr in node:
+                if tr.tag.split("}")[-1] != "tr":
+                    continue
+                cell_texts: list[str] = []
+                for tc in tr:
+                    if tc.tag.split("}")[-1] != "tc":
+                        continue
+                    c_lines: list[str] = []
+                    for sub in tc:
+                        if sub.tag.split("}")[-1] == "p":
+                            pt = _collect_direct_text(sub, stop_in_p)
+                            if pt:
+                                c_lines.append(pt)
+                    cv = " ".join(c_lines).strip()
+                    if cv:
+                        cell_texts.append(cv)
+                if cell_texts:
+                    out_lines.append(" | ".join(cell_texts))
+            return
+        if tag == "p":
+            txt = _collect_direct_text(node, stop_in_p)
+            if txt:
+                out_lines.append(txt)
+            # Extract textboxes inside this paragraph once (skipping AlternateContent/Fallback)
+            for child in node:
+                _walk_embedded_boxes(child)
+            return
+        for child in node:
+            _walk_node(child)
+
+    def _walk_embedded_boxes(node: ET.Element) -> None:
+        tag = node.tag.split("}")[-1]
+        if tag == "Fallback":
+            return
+        if tag == "txbxContent":
+            for child in node:
+                _walk_node(child)
+            return
+        if tag in ("p", "tbl"):
+            return
+        for child in node:
+            _walk_embedded_boxes(child)
+
+    with zipfile.ZipFile(path, "r") as zf:
+        root = ET.fromstring(zf.read("word/document.xml"))
+        body = next((c for c in root if c.tag.split("}")[-1] == "body"), root)
+        _walk_node(body)
+    return _clean_ws("\n".join(out_lines))
+
+
+# =============================================================================
+# Specialized Design Articles 2026 Parser (로카르노 15판)
+# =============================================================================
+
+
+def parse_design_articles_doc(
+    pdf_path: Path,
+    doc_out_dir: Path,
+    design_articles_dir: Path,
+    spec: dict[str, Any],
+) -> dict[str, Any]:
+    """Parse 2026 디자인 물품류별 물품목록 PDF into structured class/subgroup/article JSON."""
+    import pymupdf
+
+    doc = pymupdf.open(str(pdf_path))
+    try:
+        design_articles_dir.mkdir(parents=True, exist_ok=True)
+        sec_dir = doc_out_dir / "sections"
+        sec_dir.mkdir(parents=True, exist_ok=True)
+
+        classes_meta: dict[str, dict[str, Any]] = {}
+        articles: list[dict[str, Any]] = []
+        set_articles_pages: list[dict[str, Any]] = []
+        general_pages: list[dict[str, Any]] = []
+
+        # Include front matter / 고시 제2025-8호 총칙 (p.1..15)
+        for idx in range(0, min(15, len(doc))):
+            ft_p = _clean_ws(doc[idx].get_text("text"))
+            if len(ft_p) >= 25:
+                general_pages.append({"pdf_page": idx + 1, "text": ft_p})
+
+        cur_cls = ""
+        cur_cls_name = ""
+        cur_group = ""
+        cur_scope = ""
+        mode = ""  # 'scope' | 'names' | 'notes' | 'set_appendix'
+        in_appendix = False
+        cls_title_norms: set[str] = set()
+
+        def _is_balanced(text: str) -> bool:
+            return text.count("(") <= text.count(")") and text.count("[") <= text.count("]")
+
+        def _split_ko_en(entry: str) -> tuple[str, str]:
+            # Split on the LAST balanced ASCII-starting (...) group so '안전복(EOD)(Protective suits...)' works cleanly
+            s = entry.strip()
+            if s.endswith(")"):
+                depth = 0
+                open_idx = -1
+                for pos in range(len(s) - 1, -1, -1):
+                    ch = s[pos]
+                    if ch == ")":
+                        depth += 1
+                    elif ch == "(":
+                        depth -= 1
+                        if depth == 0:
+                            open_idx = pos
+                            break
+                if open_idx > 0:
+                    inner = s[open_idx + 1 : -1].strip()
+                    outer = s[:open_idx].strip()
+                    if outer and re.match(r"^[A-Za-z0-9]", inner) and not re.search(r"[\uAC00-\uD7A3]", inner):
+                        return outer, inner
+            return s, ""
+
+        for idx in range(15, len(doc)):
+            pdf_page = idx + 1
+            raw = doc[idx].get_text("text")
+            lines = [re.sub(r"[ \t]+", " ", ln.replace("\u00a0", " ")).strip() for ln in raw.splitlines()]
+            lines = [ln for ln in lines if ln]
+            if not lines:
+                continue
+
+            page_joined = " ".join(lines[:6])
+            if "한 벌 물품의 구분" in page_joined or "부록" in lines[:3]:
+                in_appendix = True
+
+            if in_appendix:
+                set_articles_pages.append({"pdf_page": pdf_page, "text": "\n".join(lines)})
+                continue
+
+            # Detect class divider page (contains "군" + "물품의 범위" table overview and NO "물품의 명칭" -> reset mode)
+            if "물품의 명칭" not in raw and ("★주" in raw or ("군" in lines and "물품의 범위" in lines)):
+                mode = ""
+                # Find the class declared on this divider page (often near bottom: "제N류" + title)
+                for li, ln_d in enumerate(lines):
+                    mcd = re.match(r"^제\s*(\d{1,2})\s*류$", ln_d)
+                    if mcd:
+                        c_div = f"{int(mcd.group(1)):02d}"
+                        cur_cls = c_div
+                        cur_group = ""
+                        cur_scope = ""
+                        if li + 1 < len(lines) and not re.match(r"^(제\s*\d+\s*류|-\s*\d+\s*-|\d{2}군|★|물품의)", lines[li + 1]):
+                            cur_cls_name = lines[li + 1]
+                            cls_title_norms.add(re.sub(r"\s+", "", cur_cls_name))
+                        if cur_cls not in classes_meta:
+                            classes_meta[cur_cls] = {
+                                "class_no": cur_cls,
+                                "class_name": cur_cls_name,
+                                "notes": [],
+                                "subgroups": {},
+                                "pdf_pages": [],
+                            }
+                        if pdf_page not in classes_meta[cur_cls]["pdf_pages"]:
+                            classes_meta[cur_cls]["pdf_pages"].append(pdf_page)
+                # Collect ★주 notes on this divider page cleanly
+                if cur_cls and cur_cls in classes_meta:
+                    note_buf: list[str] = []
+                    collecting = False
+                    for ln_d in lines:
+                        if ln_d.startswith("★"):
+                            collecting = True
+                            note_buf.append(ln_d)
+                        elif collecting:
+                            if ln_d in ("군", "물품의 범위") or re.match(r"^(제\s*\d+\s*류|\d{2}$)", ln_d):
+                                collecting = False
+                            else:
+                                note_buf.append(ln_d)
+                    if note_buf:
+                        classes_meta[cur_cls]["notes"].append(" ".join(note_buf))
+                continue
+
+            i = 0
+            while i < len(lines):
+                ln = lines[i]
+                if re.fullmatch(r"-\s*\d+\s*-", ln):
+                    i += 1
+                    continue
+
+                # Class header e.g. "제1 류" followed by class name line (both new class AND continuation page!)
+                mc = re.match(r"^제\s*(\d{1,2})\s*류$", ln)
+                if mc:
+                    new_cls = f"{int(mc.group(1)):02d}"
+                    is_new = new_cls != cur_cls
+                    if is_new:
+                        cur_cls = new_cls
+                        cur_group = ""
+                        cur_scope = ""
+                        mode = ""
+                    # ALWAYS check & consume repeated class title line right after "제N 류"
+                    if i + 1 < len(lines):
+                        nxt = lines[i + 1]
+                        nxt_norm = re.sub(r"\s+", "", nxt)
+                        if is_new and not re.match(r"^(제\s*\d+\s*류|-\s*\d+\s*-|\d{2}군|★|물품의)", nxt):
+                            cur_cls_name = nxt
+                            cls_title_norms.add(nxt_norm)
+                            i += 1
+                        elif not is_new and (
+                            nxt_norm == re.sub(r"\s+", "", cur_cls_name)
+                            or nxt_norm in cls_title_norms
+                            or (i <= 3 and not re.match(r"^(제\s*\d+\s*류|-\s*\d+\s*-|\d{2}군|★|물품의)", nxt) and "(" not in nxt)
+                        ):
+                            i += 1
+                    if cur_cls not in classes_meta:
+                        classes_meta[cur_cls] = {
+                            "class_no": cur_cls,
+                            "class_name": cur_cls_name,
+                            "notes": [],
+                            "subgroups": {},
+                            "pdf_pages": [],
+                        }
+                    if pdf_page not in classes_meta[cur_cls]["pdf_pages"]:
+                        classes_meta[cur_cls]["pdf_pages"].append(pdf_page)
+                    i += 1
+                    continue
+
+                # Skip stray running class title at top of continuation page
+                if cur_cls and i <= 3 and re.sub(r"\s+", "", ln) in cls_title_norms:
+                    i += 1
+                    continue
+
+                if cur_cls and ln.startswith("★"):
+                    classes_meta[cur_cls]["notes"].append(ln)
+                    mode = "notes"
+                    i += 1
+                    continue
+
+                mg = re.match(r"^(\d{2})군$", ln)
+                if mg and cur_cls:
+                    cur_group = mg.group(1)
+                    cur_scope = ""
+                    mode = ""
+                    if cur_group not in classes_meta[cur_cls]["subgroups"]:
+                        classes_meta[cur_cls]["subgroups"][cur_group] = {
+                            "subgroup": cur_group,
+                            "scope": "",
+                            "article_count": 0,
+                            "pdf_page": pdf_page,
+                        }
+                    i += 1
+                    continue
+
+                if ln == "물품의 범위":
+                    mode = "scope"
+                    i += 1
+                    continue
+                if ln == "물품의 명칭":
+                    mode = "names"
+                    i += 1
+                    continue
+
+                if mode == "notes" and cur_cls:
+                    classes_meta[cur_cls]["notes"][-1] = (classes_meta[cur_cls]["notes"][-1] + " " + ln).strip()
+                    i += 1
+                    continue
+
+                if mode == "scope" and cur_cls and cur_group:
+                    cur_scope = (cur_scope + " " + ln).strip()
+                    classes_meta[cur_cls]["subgroups"][cur_group]["scope"] = cur_scope
+                    i += 1
+                    continue
+
+                if mode == "names" and cur_cls and cur_group:
+                    # Guard against note/prose leakage (e.g. "나. ... 제외한다.")
+                    if re.match(r"^[가-하]\.\s+", ln) and ("포함하지 않는다" in ln or "제외" in ln or "포함한다" in ln):
+                        classes_meta[cur_cls]["notes"].append(ln)
+                        mode = "notes"
+                        i += 1
+                        continue
+                    # Merge wrapped lines until parentheses & brackets balance
+                    entry_txt = ln
+                    merges = 0
+                    while not _is_balanced(entry_txt) and i + 1 < len(lines) and merges < 4:
+                        nxt = lines[i + 1]
+                        if re.match(r"^(제\s*\d+\s*류|\d{2}군|물품의|-\s*\d+\s*-|★)", nxt):
+                            break
+                        # Join Korean split without space if inside '[...]' Korean word break, else space
+                        if re.search(r"[\uAC00-\uD7A3]$", entry_txt) and re.match(r"^[\uAC00-\uD7A3\]]", nxt) and entry_txt.count("[") > entry_txt.count("]"):
+                            entry_txt = entry_txt + nxt
+                        else:
+                            entry_txt = entry_txt + " " + nxt
+                        i += 1
+                        merges += 1
+
+                    # Dangling English tail without Korean or opening '(' -> attach to previous article
+                    if (
+                        articles
+                        and articles[-1]["class_no"] == cur_cls
+                        and articles[-1]["subgroup"] == cur_group
+                        and not re.search(r"[\uAC00-\uD7A3]", entry_txt)
+                        and entry_txt.endswith(")")
+                        and "(" not in entry_txt
+                    ):
+                        prev_en = articles[-1]["en_name"]
+                        tail = entry_txt.rstrip(")").strip()
+                        articles[-1]["en_name"] = (prev_en + " " + tail).strip()
+                        i += 1
+                        continue
+
+                    ko_name, en_name = _split_ko_en(entry_txt)
+                    ko_norm = re.sub(r"\s+", "", ko_name)
+                    if (
+                        ko_name
+                        and not re.match(r"^(군|류|쪽)$", ko_name)
+                        and ko_norm not in cls_title_norms
+                        and not ko_name.endswith(("포함하지 않는다.", "제외한다.", "포함한다."))
+                    ):
+                        articles.append(
+                            {
+                                "class_no": cur_cls,
+                                "class_name": classes_meta[cur_cls]["class_name"],
+                                "subgroup": cur_group,
+                                "code": f"{cur_cls}-{cur_group}",
+                                "ko_name": ko_name,
+                                "en_name": en_name,
+                                "pdf_page": pdf_page,
+                            }
+                        )
+                        classes_meta[cur_cls]["subgroups"][cur_group]["article_count"] += 1
+                i += 1
+
+        # Save specialized Design Articles DB
+        _write_json(
+            design_articles_dir / "articles_2026.json",
+            {
+                "document": spec["title"],
+                "edition": spec["edition"],
+                "class_count": len(classes_meta),
+                "article_count": len(articles),
+                "classes": classes_meta,
+                "articles": articles,
+            },
+        )
+
+        # Build per-class sections & search chunks
+        by_cls: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for a in articles:
+            by_cls[a["class_no"]].append(a)
+
+        toc_entries: list[dict[str, Any]] = []
+        chunks: list[dict[str, Any]] = []
+        if general_pages:
+            gen_txt = "\n\n".join(f"[PDF p.{p['pdf_page']}]\n{p['text']}" for p in general_pages)
+            ps_g, pe_g = general_pages[0]["pdf_page"], general_pages[-1]["pdf_page"]
+            cit_g = f"디자인 물품류별 물품목록(2026년, 고시 제2025-8호) 총칙 및 목차, PDF p.{ps_g}~{pe_g}"
+            _write_json(
+                sec_dir / "GENERAL.json",
+                {
+                    "doc_id": "design_articles_2026",
+                    "section_id": "GENERAL",
+                    "title": "고시 제2025-8호 총칙 및 목차",
+                    "hierarchy": "총칙 및 목차",
+                    "pdf_page_start": ps_g,
+                    "pdf_page_end": pe_g,
+                    "citation": cit_g,
+                    "pages": general_pages,
+                    "text": gen_txt,
+                },
+            )
+            toc_entries.append(
+                {
+                    "section_id": "GENERAL",
+                    "title": "고시 제2025-8호 총칙 및 목차",
+                    "hierarchy": "총칙 및 목차",
+                    "pdf_page_start": ps_g,
+                    "pdf_page_end": pe_g,
+                }
+            )
+            chunks.append(
+                {
+                    "doc_id": "design_articles_2026",
+                    "domain": "design",
+                    "section_id": "GENERAL",
+                    "title": "디자인 물품류별 물품목록 고시 제2025-8호 총칙",
+                    "hierarchy": "총칙 및 목차",
+                    "citation": cit_g,
+                    "pdf_pages": [p["pdf_page"] for p in general_pages],
+                    "text": gen_txt,
+                }
+            )
+        for cno in sorted(classes_meta):
+            cm = classes_meta[cno]
+            c_arts = by_cls.get(cno, [])
+            p_start = cm["pdf_pages"][0] if cm["pdf_pages"] else 1
+            p_end = cm["pdf_pages"][-1] if cm["pdf_pages"] else p_start
+            sid = f"C{cno}"
+            cit = f"디자인 물품류별 물품목록(2026년, 로카르노 제15판) 제{int(cno)}류({cm['class_name']}), PDF p.{p_start}~{p_end}"
+
+            lines_out = [f"[제{int(cno)}류 {cm['class_name']}]"]
+            for note in cm["notes"]:
+                lines_out.append(note)
+            for sg_no in sorted(cm["subgroups"]):
+                sg = cm["subgroups"][sg_no]
+                sg_arts = [a for a in c_arts if a["subgroup"] == sg_no]
+                names_str = ", ".join(f"{a['ko_name']}({a['en_name']})" if a["en_name"] else a["ko_name"] for a in sg_arts)
+                lines_out.append(f"\n[{cno}-{sg_no}군] 범위: {sg['scope']}\n물품명칭({len(sg_arts)}건): {names_str}")
+
+            full_txt = "\n".join(lines_out)
+            _write_json(
+                sec_dir / f"{sid}.json",
+                {
+                    "doc_id": "design_articles_2026",
+                    "section_id": sid,
+                    "title": f"제{int(cno)}류 {cm['class_name']}",
+                    "hierarchy": f"제{int(cno)}류 {cm['class_name']}",
+                    "pdf_page_start": p_start,
+                    "pdf_page_end": p_end,
+                    "citation": cit,
+                    "article_count": len(c_arts),
+                    "text": full_txt,
+                },
+            )
+            toc_entries.append(
+                {
+                    "section_id": sid,
+                    "title": f"제{int(cno)}류 {cm['class_name']} ({len(c_arts)}건)",
+                    "hierarchy": f"제{int(cno)}류 {cm['class_name']}",
+                    "pdf_page_start": p_start,
+                    "pdf_page_end": p_end,
+                }
+            )
+            chunks.append(
+                {
+                    "doc_id": "design_articles_2026",
+                    "domain": "design",
+                    "section_id": sid,
+                    "title": f"디자인 물품목록 제{int(cno)}류 {cm['class_name']}",
+                    "hierarchy": f"제{int(cno)}류 {cm['class_name']}",
+                    "citation": cit,
+                    "pdf_pages": cm["pdf_pages"],
+                    "text": full_txt,
+                }
+            )
+
+        if set_articles_pages:
+            ap_txt = "\n\n".join(f"[PDF p.{p['pdf_page']}]\n{p['text']}" for p in set_articles_pages)
+            p_s, p_e = set_articles_pages[0]["pdf_page"], set_articles_pages[-1]["pdf_page"]
+            cit = f"디자인 물품류별 물품목록(2026년) 부록 한 벌 물품의 구분, PDF p.{p_s}~{p_e}"
+            _write_json(
+                sec_dir / "APPENDIX_SETS.json",
+                {
+                    "doc_id": "design_articles_2026",
+                    "section_id": "APPENDIX_SETS",
+                    "title": "부록: 한 벌 물품의 구분",
+                    "hierarchy": "부록 > 한 벌 물품의 구분",
+                    "pdf_page_start": p_s,
+                    "pdf_page_end": p_e,
+                    "citation": cit,
+                    "text": ap_txt,
+                },
+            )
+            toc_entries.append(
+                {
+                    "section_id": "APPENDIX_SETS",
+                    "title": "부록: 한 벌 물품의 구분",
+                    "hierarchy": "부록 > 한 벌 물품의 구분",
+                    "pdf_page_start": p_s,
+                    "pdf_page_end": p_e,
+                }
+            )
+            chunks.append(
+                {
+                    "doc_id": "design_articles_2026",
+                    "domain": "design",
+                    "section_id": "APPENDIX_SETS",
+                    "title": "디자인 물품목록 부록: 한 벌 물품의 구분",
+                    "hierarchy": "부록 > 한 벌 물품의 구분",
+                    "citation": cit,
+                    "pdf_pages": [p["pdf_page"] for p in set_articles_pages],
+                    "text": ap_txt,
+                }
+            )
+
+        toc_data = {
+            "doc_id": "design_articles_2026",
+            "domain": "design",
+            "title": spec["title"],
+            "edition": spec["edition"],
+            "extraction_method": "pymupdf_design_articles_structured",
+            "total_pages": len(doc),
+            "section_count": len(toc_entries),
+            "special_counts": {"class_count": len(classes_meta), "article_count": len(articles)},
+            "extracted_chars": sum(len(c["text"]) for c in chunks),
+            "sections": toc_entries,
+        }
+        _write_json(doc_out_dir / "toc.json", toc_data)
+        md = [
+            f"# {spec['title']} ({spec['edition']})",
+            f"- 총 {len(classes_meta)}개 류 / 공식 물품명칭 {len(articles)}건",
+            "",
+        ] + [f"- `{s['section_id']}` **{s['title']}** (PDF p.{s['pdf_page_start']}~{s['pdf_page_end']})" for s in toc_entries]
+        (doc_out_dir / "toc.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+        return {"toc": toc_data, "chunks": chunks}
+    finally:
+        doc.close()
+
+
+# =============================================================================
+# Generic Statutory / Bookmark-PDF / Heading-PDF / OCR-PDF Parsers
+# =============================================================================
+
+
+def _split_statutory_articles(text: str, line_pages: list[int] | None = None) -> list[dict[str, Any]]:
+    """Split statutory notice/directive text into 제N조 articles (incl. 삭제) + 부칙 + 별표 (numbered or unnumbered)."""
+    lines = text.splitlines()
+    sections: list[dict[str, Any]] = []
+    cur_id = "전문"
+    cur_title = "서지 및 개요"
+    cur_lines: list[str] = []
+    cur_pages: list[int] = []
+    in_addenda = False
+    in_annex = False
+    annex_seq = 0
+
+    def _flush() -> None:
+        if not cur_lines:
+            return
+        body = _clean_ws("\n".join(cur_lines))
+        if not body:
+            return
+        p_uniq = sorted(set(cur_pages)) if cur_pages else [1]
+        sections.append(
+            {
+                "article_no": cur_id,
+                "title": cur_title,
+                "pdf_pages": p_uniq,
+                "text": body,
+            }
+        )
+
+    for idx_l, ln in enumerate(lines):
+        pno = line_pages[idx_l] if (line_pages and idx_l < len(line_pages)) else 1
+        s = ln.strip()
+        if not s:
+            if cur_lines:
+                cur_lines.append("")
+            continue
+        m_ann = re.match(r"^\[별표(?:\s*(\d+[^\]]*))?\]\s*(.*)$", s)
+        if m_ann:
+            _flush()
+            in_annex = True
+            in_addenda = False
+            ann_num = (m_ann.group(1) or "").strip()
+            if ann_num:
+                cur_id = f"별표{ann_num}"
+            else:
+                annex_seq += 1
+                cur_id = "별표" if annex_seq == 1 else f"별표_{annex_seq}"
+            cur_title = m_ann.group(2).strip() or cur_id
+            cur_lines = [s]
+            cur_pages = [pno]
+            continue
+        m_form = re.match(r"^\[별지\s*제\s*(\d+[^\]]*)\]\s*(.*)$", s)
+        if m_form:
+            _flush()
+            in_annex = True
+            in_addenda = False
+            cur_id = f"별지제{re.sub(r'\s+', '', m_form.group(1))}"
+            cur_title = m_form.group(2).strip() or cur_id
+            cur_lines = [s]
+            cur_pages = [pno]
+            continue
+        if re.match(r"^부\s*칙\b", s) and not in_annex:
+            if not in_addenda:
+                _flush()
+                in_addenda = True
+                cur_id = "부칙"
+                cur_title = s[:60]
+                cur_lines = [s]
+                cur_pages = [pno]
+            else:
+                cur_lines.append(s)
+                cur_pages.append(pno)
+            continue
+        if not in_addenda and not in_annex:
+            ma = re.match(r"^(제\s*\d+\s*조(?:의\s*\d+)?)\s*(?:\(([^)]+)\)|\s+(삭제\b[^\n]*))", s)
+            if ma:
+                _flush()
+                cur_id = re.sub(r"\s+", "", ma.group(1))
+                cur_title = (ma.group(2) or ma.group(3) or "").strip()
+                cur_lines = [s]
+                cur_pages = [pno]
+                continue
+        cur_lines.append(s)
+        cur_pages.append(pno)
+    _flush()
+
+    if len(sections) <= 1:
+        p_all = sorted(set(line_pages)) if line_pages else [1]
+        return [{"article_no": "FULL", "section_id": "FULL", "title": "전문", "pdf_pages": p_all, "text": _clean_ws(text)}]
+
+    seen: dict[str, int] = {}
+    for sec in sections:
+        base = sec["article_no"]
+        if base in seen:
+            seen[base] += 1
+            sec["section_id"] = f"{base}_{seen[base]}"
+        else:
+            seen[base] = 1
+            sec["section_id"] = base
+    return sections
+
+
+def parse_text_document(
+    full_text: str,
+    doc_out_dir: Path,
+    spec: dict[str, Any],
+    extraction_method: str,
+) -> dict[str, Any]:
+    """Parse HWPX / HWP / DOCX statutory or general document into sections + chunks."""
+    doc_id = spec["doc_id"]
+    domain = spec["domain"]
+    sec_dir = doc_out_dir / "sections"
+    sec_dir.mkdir(parents=True, exist_ok=True)
+
+    is_stat = "statutory" in spec.get("parser_hint", "")
+    raw_secs = _split_statutory_articles(full_text) if is_stat else []
+    if not raw_secs or len(raw_secs) == 1:
+        # Chunk large general text cleanly every ~8000 chars at paragraph boundaries
+        paras = [p for p in full_text.split("\n") if p.strip()]
+        raw_secs = []
+        buf: list[str] = []
+        buf_len = 0
+        idx_c = 1
+        for p in paras:
+            buf.append(p)
+            buf_len += len(p)
+            if buf_len >= 7000:
+                raw_secs.append({"section_id": f"SEC_{idx_c:02d}", "article_no": f"SEC_{idx_c:02d}", "title": buf[0][:60], "text": "\n".join(buf)})
+                buf, buf_len = [], 0
+                idx_c += 1
+        if buf:
+            raw_secs.append({"section_id": f"SEC_{idx_c:02d}", "article_no": f"SEC_{idx_c:02d}", "title": buf[0][:60], "text": "\n".join(buf)})
+
+    toc_entries: list[dict[str, Any]] = []
+    chunks: list[dict[str, Any]] = []
+    for s in raw_secs:
+        sid = s.get("section_id") or s["article_no"]
+        title = f"{s['article_no']}({s['title']})" if s["article_no"].startswith("제") else s["title"]
+        cit = f"{spec['title']}({spec['edition']}) {title}"
+        _write_json(
+            sec_dir / f"{sid}.json",
+            {
+                "doc_id": doc_id,
+                "section_id": sid,
+                "title": title,
+                "hierarchy": title,
+                "pdf_page_start": 1,
+                "pdf_page_end": 1,
+                "citation": cit,
+                "text": s["text"],
+            },
+        )
+        toc_entries.append({"section_id": sid, "title": title, "hierarchy": title, "pdf_page_start": 1, "pdf_page_end": 1})
+        chunks.append(
+            {
+                "doc_id": doc_id,
+                "domain": domain,
+                "section_id": sid,
+                "title": f"{spec['title']} {title}",
+                "hierarchy": title,
+                "citation": cit,
+                "pdf_pages": [1],
+                "text": s["text"],
+            }
+        )
+
+    q = assess_text_quality(full_text)
+    toc_data = {
+        "doc_id": doc_id,
+        "domain": domain,
+        "title": spec["title"],
+        "edition": spec["edition"],
+        "extraction_method": extraction_method,
+        "text_quality": q,
+        "total_pages": spec.get("pages") or 1,
+        "section_count": len(toc_entries),
+        "extracted_chars": len(full_text),
+        "sections": toc_entries,
+    }
+    _write_json(doc_out_dir / "toc.json", toc_data)
+    md = [f"# {spec['title']} ({spec['edition']})", ""] + [f"- `{s['section_id']}` **{s['title']}**" for s in toc_entries]
+    (doc_out_dir / "toc.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+    return {"toc": toc_data, "chunks": chunks}
+
+
+def _is_page_broken_cmap(text: str) -> bool:
+    """Detect whether a single PDF page has broken ToUnicode CMap garbage (not a tiny blank/cover or valid glyph table)."""
+    s = re.sub(r"\s+", "", text)
+    if len(s) < 12:
+        return False
+    # Check Hangul / ASCII / normal CJK+symbols vs broken CMap chars
+    ko = len(re.findall(r"[\uAC00-\uD7A3]", s))
+    en_num = len(re.findall(r"[A-Za-z0-9]", s))
+    normal = len(
+        re.findall(
+            r"[\uAC00-\uD7A3\u4E00-\u9FFFA-Za-z0-9.,;:!?()\[\]{}<>\"'`~@#$%^&*_+=|\\/·ㆍ\-–—◦○●•①-⑳「」『』【】《》〈〉§%★☆※△▲□■◇◈⇒→←↑↓×÷±≤≥°℃\uf04a\uf04c]",
+            s,
+        )
+    )
+    weird_pct = (len(s) - normal) / len(s) * 100.0
+    ko_pct = ko / len(s) * 100.0
+    en_pct = en_num / len(s) * 100.0
+    # Broken CMap shifted ASCII (e.g. 'ZZZ\x11SDWHQW\x11JR\x11NU', '3&7', control chars \x01-\x1f)
+    ctrl_cnt = len(re.findall(r"[\x01-\x08\x0b\x0c\x0e-\x1f]", text))
+    if weird_pct >= 30.0:
+        return True
+    if ctrl_cnt >= 3 and ko_pct < 20.0:
+        return True
+    if ko_pct < 10.0 and en_pct < 35.0 and len(s) >= 25:
+        return True
+    return False
+
+
+def _extract_pdf_pages_or_ocr(pdf_path: Path, spec: dict[str, Any], ocr_cache_dir: Path) -> tuple[list[dict[str, Any]], list[list[Any]], str]:
+    """Extract PDF pages natively via PyMuPDF; run full or selective per-page Windows Korean OCR on broken CMap / image pages."""
+    import pymupdf
+
+    doc = pymupdf.open(str(pdf_path))
+    try:
+        toc = doc.get_toc()
+        n = len(doc)
+        pages: list[dict[str, Any]] = []
+        for idx in range(n):
+            pages.append({"pdf_page": idx + 1, "text": _clean_ws(doc[idx].get_text("text"))})
+    finally:
+        doc.close()
+
+    non_blank = [p for p in pages if len(re.sub(r"\s+", "", p["text"])) >= 12]
+    broken_pages = [p["pdf_page"] for p in non_blank if _is_page_broken_cmap(p["text"])]
+
+    # Case 1: Image-only PDF (almost no text) OR >=40% of non-blank pages have broken CMap -> full WinOCR
+    if (len(non_blank) == 0 and n > 0) or (len(non_blank) > 0 and len(broken_pages) / len(non_blank) >= 0.40):
+        print(
+            f"  [WinOCR-FULL] {spec['doc_id']} ({n}p, non_blank={len(non_blank)}, broken={len(broken_pages)}) -> running Windows Korean OCR...",
+            flush=True,
+        )
+        ocr_pages = ocr_pdf_with_cache(
+            pdf_path=pdf_path,
+            doc_id=spec["doc_id"],
+            cache_dir=ocr_cache_dir,
+            dpi=175,
+            workers=4,
+            sha256=spec.get("sha256", ""),
+        )
+        pages_clean = [{"pdf_page": int(p["page"]), "text": _clean_ws(p.get("text", "")), "ocr": True} for p in ocr_pages]
+        return pages_clean, toc, "windows_korean_ocr"
+
+    # Case 2: Selective per-page broken CMap recovery (e.g. design_exam 20p, patent_priority_guide 7p, pct_guide 8p)
+    if broken_pages:
+        print(
+            f"  [WinOCR-PARTIAL] {spec['doc_id']} ({len(broken_pages)}/{n} broken pages: {broken_pages[:10]}) -> running selective WinOCR...",
+            flush=True,
+        )
+        recovered = ocr_specific_pages_with_cache(
+            pdf_path=pdf_path,
+            doc_id=spec["doc_id"],
+            page_numbers=broken_pages,
+            cache_dir=ocr_cache_dir,
+            dpi=175,
+            workers=4,
+            sha256=spec.get("sha256", ""),
+        )
+        for pno, ocr_txt in recovered.items():
+            cleaned = _clean_ws(ocr_txt)
+            if cleaned:
+                pages[pno - 1]["text"] = cleaned
+                pages[pno - 1]["ocr"] = True
+        return pages, toc, "pymupdf_native_with_partial_winocr"
+
+    return pages, toc, "pymupdf_native"
+
+
+def _build_sections_from_bookmarks(pages: list[dict[str, Any]], toc: list[list[Any]]) -> list[dict[str, Any]]:
+    """Build clean chapter-level sections from embedded PDF bookmarks (level 1-2)."""
+    total_pages = len(pages)
+    # Determine which bookmark level represents chapters (prefer level 2 if level 1 is Parts, else level 1)
+    l1 = [t for t in toc if t[0] == 1]
+    l2 = [t for t in toc if t[0] == 2]
+    use_l2 = len(l2) >= 10
+
+    nodes: list[dict[str, Any]] = []
+    cur_l1 = ""
+    for lvl, title, pno in toc:
+        t_clean = re.sub(r"\s+", " ", str(title)).strip()
+        p_int = max(1, min(total_pages, int(pno)))
+        if lvl == 1:
+            cur_l1 = t_clean
+            if not use_l2:
+                nodes.append({"title": t_clean, "hierarchy": t_clean, "start_page": p_int})
+            else:
+                # Keep standalone L1 entries that have no L2 children (e.g. 머리말, 목차, 부칙)
+                nodes.append({"title": t_clean, "hierarchy": t_clean, "start_page": p_int, "_is_l1": True})
+        elif lvl == 2 and use_l2:
+            hier = f"{cur_l1} > {t_clean}" if cur_l1 else t_clean
+            nodes.append({"title": t_clean, "hierarchy": hier, "start_page": p_int, "_is_l1": False})
+
+    # Drop L1 container node if immediately followed by L2 child on same or next 2 pages
+    filtered: list[dict[str, Any]] = []
+    for i, nd in enumerate(nodes):
+        if nd.get("_is_l1") and i + 1 < len(nodes) and not nodes[i + 1].get("_is_l1"):
+            if nodes[i + 1]["start_page"] - nd["start_page"] <= 3:
+                continue
+        filtered.append(nd)
+
+    # Deduplicate same start_page keeping the more specific node
+    dedup: list[dict[str, Any]] = []
+    for nd in filtered:
+        if dedup and nd["start_page"] == dedup[-1]["start_page"]:
+            if not nd.get("_is_l1"):
+                dedup[-1] = nd
+        elif not dedup or nd["start_page"] > dedup[-1]["start_page"]:
+            dedup.append(nd)
+
+    if not dedup:
+        return []
+
+    out: list[dict[str, Any]] = []
+    # Include front matter (cover, revision history, 범례) before first bookmark
+    if dedup[0]["start_page"] > 1:
+        fm_pages = [pages[p - 1] for p in range(1, dedup[0]["start_page"]) if pages[p - 1]["text"]]
+        if fm_pages:
+            out.append(
+                {
+                    "section_id": "S000",
+                    "title": "서두·개정연혁 및 범례",
+                    "hierarchy": "서두·개정연혁 및 범례",
+                    "pdf_page_start": fm_pages[0]["pdf_page"],
+                    "pdf_page_end": fm_pages[-1]["pdf_page"],
+                    "pages": fm_pages,
+                }
+            )
+    for i, nd in enumerate(dedup):
+        sp = nd["start_page"]
+        ep = dedup[i + 1]["start_page"] - 1 if i + 1 < len(dedup) else total_pages
+        if ep < sp:
+            ep = sp
+        sec_pages = [pages[p - 1] for p in range(sp, ep + 1) if pages[p - 1]["text"]]
+        if not sec_pages:
+            continue
+        out.append(
+            {
+                "section_id": f"S{len(out) + 1:03d}",
+                "title": nd["title"],
+                "hierarchy": nd["hierarchy"],
+                "pdf_page_start": sp,
+                "pdf_page_end": ep,
+                "pages": sec_pages,
+            }
+        )
+    return out
+
+
+def _build_sections_design_exam(pages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Dedicated accurate Part/Chapter section builder for 디자인 심사기준 using running headers & Part dividers."""
+    part_hdr_re = re.compile(r"^(제\s*\d+\s*부\s+[^\n]{2,45})$")
+    chap_hdr_re = re.compile(r"^(제\s*\d+\s*장\s+[^\n]{2,45})$")
+    sentence_end_re = re.compile(r"(?:한다\.|이다\.|된다\.|않는다\.|경우\.|있다\.|없다\.|본다\.)$")
+
+    raw_part_by_page: dict[int, str] = {}
+    raw_chap_by_page: dict[int, str] = {}
+
+    for p in pages:
+        pno = p["pdf_page"]
+        if pno < 25:
+            continue
+        lines = [ln.strip() for ln in p["text"].splitlines() if ln.strip()]
+        if not lines:
+            continue
+        # Even page running header: top 4 lines contain '제N부 ...' + '디자인심사기준'
+        top25 = lines[:25]
+        for ln in top25[:4]:
+            if part_hdr_re.match(ln) and not sentence_end_re.search(ln):
+                if any("디자인심사기준" in x or "디자인 심사기준" in x for x in top25[:6]):
+                    raw_part_by_page[pno] = re.sub(r"\s+", " ", ln).strip()
+                    break
+            elif re.sub(r"\s+", "", ln) == "부칙" and any("디자인심사기준" in x or "디자인 심사기준" in x for x in top25[:6]):
+                raw_part_by_page[pno] = "부칙"
+                raw_chap_by_page[pno] = "부칙"
+                break
+        # Odd page running header (after vertical 1-char-per-line Part title, up to 25 lines!):
+        # line immediately before 'www.moip.go.kr' is '제N장 ...' or '부 칙'
+        for li, ln in enumerate(top25):
+            if "www.moip.go.kr" in ln and li > 0:
+                prev_ln = top25[li - 1]
+                if chap_hdr_re.match(prev_ln) and not sentence_end_re.search(prev_ln):
+                    raw_chap_by_page[pno] = re.sub(r"\s+", " ", prev_ln).strip()
+                    break
+                if re.sub(r"\s+", "", prev_ln) == "부칙":
+                    raw_part_by_page[pno] = "부칙"
+                    raw_chap_by_page[pno] = "부칙"
+                    break
+
+    # Look ahead for OCR'd Part divider pages (e.g. p.25, 85, 199, 215, 247, 385, 465) so they get the upcoming Part & '부 간지'
+    divider_pages: set[int] = set()
+    for p in pages:
+        pno = p["pdf_page"]
+        if pno >= 25 and p.get("ocr") and "Ministry" in p["text"]:
+            divider_pages.add(pno)
+            # Find the next known Part within pno+1..pno+6
+            for nxt in range(pno + 1, min(len(pages) + 1, pno + 7)):
+                if nxt in raw_part_by_page:
+                    raw_part_by_page[pno] = raw_part_by_page[nxt]
+                    break
+
+    # Propagate Part & Chapter cleanly without leaking previous Part's last chapter into the next Part!
+    page_labels: list[tuple[int, str, str]] = []
+    cur_part = raw_part_by_page.get(25) or raw_part_by_page.get(28) or "제1부 총칙"
+    cur_chap = raw_chap_by_page.get(27) or "제1장 목적"
+
+    for pno in range(25, len(pages) + 1):
+        new_part = None
+        if pno in raw_part_by_page:
+            new_part = raw_part_by_page[pno]
+        elif (pno + 1) in raw_part_by_page and pno in raw_chap_by_page and raw_chap_by_page[pno].startswith("제1장"):
+            new_part = raw_part_by_page[pno + 1]
+
+        if new_part and new_part != cur_part:
+            cur_part = new_part
+            # Reset cur_chap immediately on Part transition!
+            if pno in raw_chap_by_page:
+                cur_chap = raw_chap_by_page[pno]
+            elif cur_part == "부칙":
+                cur_chap = "부칙"
+            else:
+                # Look ahead up to 4 pages for the first chapter of this new Part
+                next_ch = None
+                for nxt in range(pno + 1, min(len(pages) + 1, pno + 5)):
+                    if nxt in raw_chap_by_page:
+                        next_ch = raw_chap_by_page[nxt]
+                        break
+                cur_chap = next_ch or "개요"
+        elif pno in raw_chap_by_page:
+            cur_chap = raw_chap_by_page[pno]
+
+        page_labels.append((pno, cur_part, cur_chap))
+
+    sections: list[dict[str, Any]] = []
+    fm = [pages[i] for i in range(0, min(24, len(pages))) if pages[i]["text"]]
+    if fm:
+        sections.append(
+            {
+                "section_id": "S001",
+                "title": "서두·개정연혁 및 목차",
+                "hierarchy": "서두·개정연혁 및 목차",
+                "pdf_page_start": fm[0]["pdf_page"],
+                "pdf_page_end": fm[-1]["pdf_page"],
+                "pages": fm,
+            }
+        )
+
+    groups: list[tuple[str, str, list[dict[str, Any]]]] = []
+    for pno, pt, ch in page_labels:
+        pg = pages[pno - 1]
+        if not pg["text"]:
+            continue
+        if groups and groups[-1][0] == pt and groups[-1][1] == ch:
+            groups[-1][2].append(pg)
+        else:
+            groups.append((pt, ch, [pg]))
+
+    for pt, ch, gpages in groups:
+        hier = pt if pt == ch else f"{pt} > {ch}"
+        if len(gpages) > 35:
+            for sub_i in range(0, len(gpages), 25):
+                sub = gpages[sub_i : sub_i + 25]
+                pi = sub_i // 25 + 1
+                sections.append(
+                    {
+                        "section_id": f"S{len(sections) + 1:03d}",
+                        "title": f"{ch} ({pi})",
+                        "hierarchy": f"{hier} ({pi})",
+                        "pdf_page_start": sub[0]["pdf_page"],
+                        "pdf_page_end": sub[-1]["pdf_page"],
+                        "pages": sub,
+                    }
+                )
+        else:
+            sections.append(
+                {
+                    "section_id": f"S{len(sections) + 1:03d}",
+                    "title": ch,
+                    "hierarchy": hier,
+                    "pdf_page_start": gpages[0]["pdf_page"],
+                    "pdf_page_end": gpages[-1]["pdf_page"],
+                    "pages": gpages,
+                }
+            )
+    return sections
+
+
+def _build_sections_from_headings_or_chunks(pages: list[dict[str, Any]], chunk_pages: int = 12) -> list[dict[str, Any]]:
+    """Detect major part/chapter headings on PDF pages, or fall back to clean fixed page windows."""
+    non_empty = [p for p in pages if p["text"]]
+    if not non_empty:
+        return []
+    if len(pages) <= 15:
+        return [
+            {
+                "section_id": "S001",
+                "title": "전문",
+                "hierarchy": "전문",
+                "pdf_page_start": non_empty[0]["pdf_page"],
+                "pdf_page_end": non_empty[-1]["pdf_page"],
+                "pages": non_empty,
+            }
+        ]
+
+    starts: list[tuple[int, str, str]] = []
+    cur_part = ""
+    # Strict word boundary after Part/PART so 'Parties'/'Partial' never match!
+    heading_part_re = re.compile(
+        r"^(?:제\s*\d+(?:-\d+)?\s*[부편](?:\s|$)|Part\s+[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩIVX\d]+(?:\s|$|\.)|PART\s+[IVX\d]+(?:\s|$|\.))(.*)$"
+    )
+    heading_chap_re = re.compile(r"^(?:제\s*\d+(?:-\d+)?\s*장(?:\s|$)|CHAPTER\s+\d+|Chapter\s+\d+|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]\.\s+\S)(.*)$")
+    sentence_end_re = re.compile(r"(?:한다\.|이다\.|된다\.|않는다\.|경우\.|있다\.|없다\.|본다\.|바란다\.)$")
+
+    for p in pages:
+        pno = p["pdf_page"]
+        top_lines = [ln.strip() for ln in p["text"].splitlines() if ln.strip()][:6]
+        if not top_lines:
+            continue
+        if sum(1 for ln in top_lines if "····" in ln or "...." in ln) >= 2:
+            continue
+        found_chap = None
+        for ln in top_lines:
+            if len(ln) > 70 or sentence_end_re.search(ln):
+                continue
+            if heading_part_re.match(ln):
+                cur_part = re.sub(r"\s+", " ", ln)
+            elif heading_chap_re.match(ln):
+                cand = re.sub(r"\s+", " ", ln)
+                if not starts or starts[-1][1] != cand:
+                    found_chap = cand
+                    break
+        if found_chap:
+            hier = f"{cur_part} > {found_chap}" if cur_part and cur_part not in found_chap else found_chap
+            starts.append((pno, found_chap, hier))
+
+    # Accept heading split if it produced a reasonable number of sections (between 4 and len(pages)//2)
+    if 4 <= len(starts) <= max(4, len(pages) // 2):
+        sections: list[dict[str, Any]] = []
+        # Include front matter before first chapter if non-empty
+        if starts[0][0] > 1:
+            fm = [pages[i] for i in range(0, starts[0][0] - 1) if pages[i]["text"]]
+            if fm:
+                sections.append(
+                    {
+                        "section_id": "S001",
+                        "title": "서두 및 목차",
+                        "hierarchy": "서두 및 목차",
+                        "pdf_page_start": fm[0]["pdf_page"],
+                        "pdf_page_end": fm[-1]["pdf_page"],
+                        "pages": fm,
+                    }
+                )
+        for idx_s, (sp, title, hier) in enumerate(starts):
+            ep = starts[idx_s + 1][0] - 1 if idx_s + 1 < len(starts) else len(pages)
+            sp_pages = [pages[i] for i in range(sp - 1, ep) if pages[i]["text"]]
+            if not sp_pages:
+                continue
+            # Split very large single chapters (>30 pages) into sub-parts so get_section stays crisp
+            if len(sp_pages) > 30:
+                for sub_i in range(0, len(sp_pages), 20):
+                    sub = sp_pages[sub_i : sub_i + 20]
+                    part_idx = sub_i // 20 + 1
+                    sections.append(
+                        {
+                            "section_id": f"S{len(sections) + 1:03d}",
+                            "title": f"{title} ({part_idx})",
+                            "hierarchy": f"{hier} ({part_idx})",
+                            "pdf_page_start": sub[0]["pdf_page"],
+                            "pdf_page_end": sub[-1]["pdf_page"],
+                            "pages": sub,
+                        }
+                    )
+            else:
+                sections.append(
+                    {
+                        "section_id": f"S{len(sections) + 1:03d}",
+                        "title": title,
+                        "hierarchy": hier,
+                        "pdf_page_start": sp_pages[0]["pdf_page"],
+                        "pdf_page_end": sp_pages[-1]["pdf_page"],
+                        "pages": sp_pages,
+                    }
+                )
+        return sections
+
+    # Fallback: clean sequential page windows (never loses a single page!)
+    sections = []
+    for i in range(0, len(pages), chunk_pages):
+        win = [p for p in pages[i : i + chunk_pages] if p["text"]]
+        if not win:
+            continue
+        ps, pe = win[0]["pdf_page"], win[-1]["pdf_page"]
+        first_line = win[0]["text"].splitlines()[0][:55]
+        sections.append(
+            {
+                "section_id": f"P{ps:04d}_{pe:04d}",
+                "title": f"p.{ps}~{pe}: {first_line}",
+                "hierarchy": f"p.{ps}~{pe}",
+                "pdf_page_start": ps,
+                "pdf_page_end": pe,
+                "pages": win,
+            }
+        )
+    return sections
+
+
+def parse_generic_pdf_doc(
+    pdf_path: Path,
+    doc_out_dir: Path,
+    spec: dict[str, Any],
+    ocr_cache_dir: Path,
+) -> dict[str, Any]:
+    """Parse general/bookmark/statutory PDF with automatic OCR fallback for broken CMap."""
+    doc_id = spec["doc_id"]
+    domain = spec["domain"]
+    sec_dir = doc_out_dir / "sections"
+    sec_dir.mkdir(parents=True, exist_ok=True)
+
+    pages, toc, method = _extract_pdf_pages_or_ocr(pdf_path, spec, ocr_cache_dir)
+    is_full_ocr = method == "windows_korean_ocr"
+
+    # Statutory notice PDF (e.g., tm_priority_notice, batch_exam_notice, hague_formality_rules)
+    if spec.get("parser_hint") == "statutory_pdf":
+        page_tagged_lines: list[str] = []
+        line_pages: list[int] = []
+        for p in pages:
+            for ln in p["text"].splitlines():
+                if "법제처" in ln and "국가법령정보센터" in ln:
+                    continue
+                page_tagged_lines.append(ln)
+                line_pages.append(p["pdf_page"])
+        raw_joined = "\n".join(page_tagged_lines)
+        art_secs = _split_statutory_articles(raw_joined, line_pages=line_pages)
+        toc_entries: list[dict[str, Any]] = []
+        chunks: list[dict[str, Any]] = []
+        ocr_tag_full = " [WinOCR]" if is_full_ocr else ""
+        for a in art_secs:
+            sid = a.get("section_id") or a["article_no"]
+            title = f"{a['article_no']}({a['title']})" if a["article_no"].startswith("제") else a["title"]
+            apages = a.get("pdf_pages") or [1]
+            ps, pe = apages[0], apages[-1]
+            p_str = f"p.{ps}" if ps == pe else f"p.{ps}~{pe}"
+            cit = f"{spec['title']}({spec['edition']}) {title}, PDF {p_str}{ocr_tag_full}"
+            _write_json(
+                sec_dir / f"{sid}.json",
+                {
+                    "doc_id": doc_id,
+                    "section_id": sid,
+                    "title": title,
+                    "hierarchy": title,
+                    "pdf_page_start": ps,
+                    "pdf_page_end": pe,
+                    "citation": cit,
+                    "text": a["text"],
+                },
+            )
+            toc_entries.append({"section_id": sid, "title": title, "hierarchy": title, "pdf_page_start": ps, "pdf_page_end": pe})
+            chunks.append(
+                {
+                    "doc_id": doc_id,
+                    "domain": domain,
+                    "section_id": sid,
+                    "title": f"{spec['title']} {title}",
+                    "hierarchy": title,
+                    "citation": cit,
+                    "pdf_pages": apages,
+                    "text": a["text"],
+                }
+            )
+        full_text = _clean_ws(raw_joined)
+        q = assess_text_quality(full_text)
+        toc_data = {
+            "doc_id": doc_id,
+            "domain": domain,
+            "title": spec["title"],
+            "edition": spec["edition"],
+            "extraction_method": method,
+            "text_quality": q,
+            "total_pages": len(pages),
+            "section_count": len(toc_entries),
+            "extracted_chars": len(full_text),
+            "sections": toc_entries,
+        }
+        _write_json(doc_out_dir / "toc.json", toc_data)
+        md = [f"# {spec['title']} ({spec['edition']})", ""] + [
+            f"- `{s['section_id']}` **{s['title']}** (PDF p.{s['pdf_page_start']}~{s['pdf_page_end']})" for s in toc_entries
+        ]
+        (doc_out_dir / "toc.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+        return {"toc": toc_data, "chunks": chunks}
+
+    # Bookmark-based, dedicated design_exam, or heading/window-based PDF
+    if doc_id == "design_exam":
+        sections = _build_sections_design_exam(pages)
+        used_method = f"{method}_design_headers"
+    elif len(toc) >= 10:
+        sections = _build_sections_from_bookmarks(pages, toc)
+        used_method = f"{method}_bookmarks"
+    else:
+        sections = _build_sections_from_headings_or_chunks(pages)
+        used_method = f"{method}_headings"
+
+    toc_entries = []
+    chunks = []
+    total_chars = 0
+    residual_broken = 0
+
+    for sec in sections:
+        sid = sec["section_id"]
+        ps, pe = sec["pdf_page_start"], sec["pdf_page_end"]
+        p_str = f"p.{ps}" if ps == pe else f"p.{ps}~{pe}"
+        sec_has_ocr = is_full_ocr or any(p.get("ocr") for p in sec["pages"])
+        sec_ocr_tag = " [WinOCR]" if sec_has_ocr else ""
+        cit = f"{spec['title']}({spec['edition']}) {sec['hierarchy']}, PDF {p_str}{sec_ocr_tag}"
+        full_txt = "\n\n".join(f"[PDF p.{p['pdf_page']}]\n{p['text']}" for p in sec["pages"])
+        total_chars += len(full_txt)
+        for p in sec["pages"]:
+            if _is_page_broken_cmap(p["text"]):
+                residual_broken += 1
+
+        _write_json(
+            sec_dir / f"{sid}.json",
+            {
+                "doc_id": doc_id,
+                "section_id": sid,
+                "title": sec["title"],
+                "hierarchy": sec["hierarchy"],
+                "pdf_page_start": ps,
+                "pdf_page_end": pe,
+                "citation": cit,
+                "pages": sec["pages"],
+                "text": full_txt,
+            },
+        )
+        toc_entries.append(
+            {
+                "section_id": sid,
+                "title": sec["title"],
+                "hierarchy": sec["hierarchy"],
+                "pdf_page_start": ps,
+                "pdf_page_end": pe,
+                "page_count": len(sec["pages"]),
+            }
+        )
+
+        if len(sec["pages"]) <= 2:
+            chunks.append(
+                {
+                    "doc_id": doc_id,
+                    "domain": domain,
+                    "section_id": sid,
+                    "title": f"{spec['title']} | {sec['hierarchy']}",
+                    "hierarchy": sec["hierarchy"],
+                    "citation": cit,
+                    "pdf_pages": [p["pdf_page"] for p in sec["pages"]],
+                    "text": full_txt,
+                }
+            )
+        else:
+            for p in sec["pages"]:
+                if len(p["text"]) < 25:
+                    continue
+                p_ocr_tag = " [WinOCR]" if (is_full_ocr or p.get("ocr")) else ""
+                chunks.append(
+                    {
+                        "doc_id": doc_id,
+                        "domain": domain,
+                        "section_id": sid,
+                        "pdf_page": p["pdf_page"],
+                        "title": f"{spec['title']} | {sec['hierarchy']} (p.{p['pdf_page']})",
+                        "hierarchy": sec["hierarchy"],
+                        "citation": f"{spec['title']}({spec['edition']}) {sec['hierarchy']}, PDF p.{p['pdf_page']}{p_ocr_tag}",
+                        "pdf_pages": [p["pdf_page"]],
+                        "text": p["text"],
+                    }
+                )
+
+    q = assess_text_quality("\n".join(p["text"][:400] for p in pages if p["text"])[:40000])
+    q["residual_broken_pages"] = residual_broken
+    if residual_broken > 2:
+        q["clean"] = False
+        q["reason"] = f"residual_broken_pages={residual_broken}"
+    toc_data = {
+        "doc_id": doc_id,
+        "domain": domain,
+        "title": spec["title"],
+        "edition": spec["edition"],
+        "extraction_method": used_method,
+        "text_quality": q,
+        "total_pages": len(pages),
+        "section_count": len(toc_entries),
+        "extracted_chars": total_chars,
+        "sections": toc_entries,
+    }
+    _write_json(doc_out_dir / "toc.json", toc_data)
+    md = [
+        f"# {spec['title']} ({spec['edition']})",
+        f"- 추출방식: `{used_method}` | 총 {len(pages)}쪽 | {len(toc_entries)}개 섹션",
+        "",
+    ] + [f"- `{s['section_id']}` **{s['hierarchy']}** (PDF p.{s['pdf_page_start']}~{s['pdf_page_end']})" for s in toc_entries]
+    (doc_out_dir / "toc.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+    return {"toc": toc_data, "chunks": chunks}
+
+
+# =============================================================================
+# Master Build Runner
+# =============================================================================
+
+
+def build_all_documents(
+    raw_dir: Path = DEFAULT_RAW_DIR,
+    guides_dir: Path = DEFAULT_GUIDES_DIR,
+    only_doc_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    manifest_path = guides_dir / "sources_manifest.json"
+    if not manifest_path.exists():
+        raise FileNotFoundError(f"sources_manifest.json not found at {manifest_path}. Run downloader first.")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    docs_dir = guides_dir / "docs"
+    tm_special_dir = guides_dir / "trademark_special"
+    design_art_dir = guides_dir / "design_articles"
+    chunks_dir = guides_dir / "search_chunks"
+    ocr_cache_dir = raw_dir / "_ocr_cache"
+
+    docs_dir.mkdir(parents=True, exist_ok=True)
+    chunks_dir.mkdir(parents=True, exist_ok=True)
+
+    target_set = {x.strip() for x in only_doc_ids if x.strip()} if only_doc_ids else None
+    existing_meta_path = guides_dir / "meta.json"
+    existing_summaries: dict[str, dict[str, Any]] = {}
+    if target_set and existing_meta_path.exists():
+        old_meta = json.loads(existing_meta_path.read_text(encoding="utf-8"))
+        for d in old_meta.get("documents", []):
+            existing_summaries[d["doc_id"]] = d
+
+    chunks_by_domain: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    if target_set:
+        # Preserve existing chunks for untouched doc_ids
+        for cfile in chunks_dir.glob("*.jsonl"):
+            dom = cfile.stem
+            with cfile.open("r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    obj = json.loads(line)
+                    if obj.get("doc_id") not in target_set:
+                        chunks_by_domain[dom].append(obj)
+
+    doc_summaries: list[dict[str, Any]] = []
+    failures: list[dict[str, Any]] = []
+    quality_warnings: list[dict[str, Any]] = []
+
+    for spec in manifest["sources"]:
+        doc_id = spec["doc_id"]
+        domain = spec["domain"]
+        if target_set and doc_id not in target_set:
+            if doc_id in existing_summaries:
+                doc_summaries.append(existing_summaries[doc_id])
+                continue
+        src_path = PROJECT_ROOT / spec["raw_relpath"]
+        out_dir = docs_dir / doc_id
+        # Clear stale sections before rebuilding this document so old section IDs cannot linger
+        sec_clean_dir = out_dir / "sections"
+        if sec_clean_dir.exists():
+            for old_f in sec_clean_dir.glob("*.json"):
+                old_f.unlink()
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        try:
+            hint = spec.get("parser_hint", "auto")
+            magic = spec["magic"]
+
+            if hint == "tm_exam":
+                res = parse_tm_exam_doc(src_path, out_dir, spec)
+            elif hint == "tm_similar_criteria":
+                res = parse_tm_similar_criteria_doc(src_path, out_dir, tm_special_dir, spec)
+            elif hint == "tm_service_guide":
+                res = parse_tm_service_guide_doc(src_path, out_dir, tm_special_dir, spec)
+            elif hint == "design_articles":
+                res = parse_design_articles_doc(src_path, out_dir, design_art_dir, spec)
+            elif spec["format"] == "hwpx":
+                txt = extract_hwpx_text(src_path)
+                res = parse_text_document(txt, out_dir, spec, "hwpx_xml_native")
+            elif spec["format"] == "hwp" and magic == "ole_hwp":
+                txt = extract_ole_hwp_text(src_path)
+                res = parse_text_document(txt, out_dir, spec, "hwp5_ole_native")
+            elif spec["format"] == "docx":
+                txt = extract_docx_text(src_path)
+                res = parse_text_document(txt, out_dir, spec, "docx_xml_native")
+            elif magic == "pdf":
+                res = parse_generic_pdf_doc(src_path, out_dir, spec, ocr_cache_dir)
+            else:
+                raise ValueError(f"Unsupported format/magic: {spec['format']}/{magic}")
+
+            toc = res["toc"]
+            doc_chunks = res["chunks"]
+            chunks_by_domain[domain].extend(doc_chunks)
+
+            tq = toc.get("text_quality")
+            if tq and not tq.get("clean", True):
+                quality_warnings.append({"doc_id": doc_id, "text_quality": tq})
+
+            summary = {
+                "doc_id": doc_id,
+                "domain": domain,
+                "title": spec["title"],
+                "edition": spec["edition"],
+                "format": spec["format"],
+                "extraction_method": toc["extraction_method"],
+                "total_pages": toc["total_pages"],
+                "section_count": toc["section_count"],
+                "chunk_count": len(doc_chunks),
+                "extracted_chars": toc["extracted_chars"],
+                "raw_relpath": spec["raw_relpath"],
+                "raw_sha256": spec["sha256"],
+                "source_page_url": spec["source_page_url"],
+                "download_url": spec["download_url"],
+            }
+            if toc.get("special_counts"):
+                summary["special_counts"] = toc["special_counts"]
+            doc_summaries.append(summary)
+            print(
+                f"[BUILT] {domain:9s} | {doc_id:26s} | secs={toc['section_count']:4d} | "
+                f"chunks={len(doc_chunks):4d} | chars={toc['extracted_chars']:8d} | {toc['extraction_method']}",
+                flush=True,
+            )
+        except Exception as exc:
+            failures.append({"doc_id": doc_id, "domain": domain, "error": str(exc)})
+            print(f"[FAIL] {doc_id}: {exc}", flush=True)
+
+    # Clean stale section files when rebuilding a document so old section IDs don't linger
+    # Write domain-sharded JSONL search chunks with deterministic LF newlines
+    chunk_files_info: dict[str, dict[str, Any]] = {}
+    for domain, dchunks in sorted(chunks_by_domain.items()):
+        cpath = chunks_dir / f"{domain}.jsonl"
+        with cpath.open("w", encoding="utf-8", newline="\n") as f:
+            for ch in dchunks:
+                f.write(json.dumps(ch, ensure_ascii=False) + "\n")
+        chunk_files_info[domain] = {"chunks": len(dchunks), "size_mb": 0.0}
+
+    # Compute exact file sizes AFTER all files are closed (guarantees by_domain.*.size_mb == largest_file & disk)
+    max_file_bytes = 0
+    max_file_rel = ""
+    total_guides_bytes = 0
+    for p in guides_dir.rglob("*"):
+        if p.is_file():
+            sz = p.stat().st_size
+            total_guides_bytes += sz
+            if sz > max_file_bytes:
+                max_file_bytes = sz
+                max_file_rel = p.relative_to(guides_dir).as_posix()
+            if p.parent == chunks_dir and p.suffix == ".jsonl" and p.stem in chunk_files_info:
+                chunk_files_info[p.stem]["size_mb"] = round(sz / (1024 * 1024), 2)
+
+    empty_docs = [d["doc_id"] for d in doc_summaries if d["extracted_chars"] < 100 or d["section_count"] == 0]
+    checks = {
+        "all_manifest_docs_built": len(doc_summaries) == len(manifest["sources"]),
+        "zero_build_failures": len(failures) == 0,
+        "zero_empty_docs": len(empty_docs) == 0,
+        "zero_quality_warnings": len(quality_warnings) == 0,
+        "max_file_under_20mb": max_file_bytes < 20 * 1024 * 1024,
+    }
+
+    meta = {
+        "built_at_kst": datetime.now(KST).isoformat(timespec="seconds"),
+        "format": "kipo-official-guides-hub-v1",
+        "total_documents": len(doc_summaries),
+        "total_chunks": sum(v["chunks"] for v in chunk_files_info.values()),
+        "total_extracted_chars": sum(d["extracted_chars"] for d in doc_summaries),
+        "data_guides_size_mb": round(total_guides_bytes / (1024 * 1024), 2),
+        "largest_file": {"relpath": max_file_rel, "size_mb": round(max_file_bytes / (1024 * 1024), 2)},
+        "by_domain": chunk_files_info,
+        "documents": doc_summaries,
+        "failures": failures,
+        "empty_docs": empty_docs,
+        "quality_warnings": quality_warnings,
+        "validation_checks": checks,
+        "all_checks_passed": all(checks.values()),
+    }
+    _write_json(guides_dir / "meta.json", meta)
+
+    # Human/agent readable catalog.md
+    cat = [
+        "# 지식재산처(KIPO) 공식 규정·심사기준 통합 카탈로그",
+        "",
+        f"- **빌드 시각**: `{meta['built_at_kst']}`",
+        f"- **총 수록 공식 문서**: `{meta['total_documents']}종` (특허·실용신안 / 디자인 / 상표 / 공통 절차·등록 / 심판)",
+        f"- **총 검색 청크**: `{meta['total_chunks']:,}개` | **구조화 DB 용량**: `{meta['data_guides_size_mb']} MB` (최대 단일 파일 `{meta['largest_file']['size_mb']} MB`)",
+        f"- **무결성 검증**: `{'PASS' if meta['all_checks_passed'] else 'CHECK_REQUIRED'}`",
+        "",
+        "| 분야 | `doc_id` | 문서명 | 판수/기준일 | 방식 | 섹션 | 추출 글자수 |",
+        "|---|---|---|---|---|---:|---:|",
+    ]
+    for d in doc_summaries:
+        cat.append(
+            f"| `{d['domain']}` | `{d['doc_id']}` | {d['title']} | {d['edition']} | `{d['extraction_method']}` | {d['section_count']} | {d['extracted_chars']:,} |"
+        )
+    (guides_dir / "catalog.md").write_text("\n".join(cat) + "\n", encoding="utf-8")
+    return meta
+
+
+if __name__ == "__main__":
+    res = build_all_documents()
+    print(
+        f"\nBUILD COMPLETE: docs={res['total_documents']} chunks={res['total_chunks']} "
+        f"size={res['data_guides_size_mb']}MB max_file={res['largest_file']} "
+        f"all_checks_passed={res['all_checks_passed']}",
+        flush=True,
+    )
+    if not res["all_checks_passed"]:
+        print("CHECKS:", json.dumps(res["validation_checks"], ensure_ascii=False))
+        print("WARNINGS:", json.dumps(res["quality_warnings"], ensure_ascii=False))
+        print("FAILURES:", json.dumps(res["failures"], ensure_ascii=False))

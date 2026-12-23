@@ -1,0 +1,19 @@
+# Local downloaded official KIPO raw files & generated structured DB
+# NEVER commit official KIPO document text into this public repository (KOGL compliance).
+raw_sources/
+data_guides/
+
+# Python / build / IDE artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.DS_Store
+Thumbs.db

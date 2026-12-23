@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "kipo-guides-mcp": {
+      "command": "python",
+      "args": [
+        "-B",
+        "${CLAUDE_PLUGIN_ROOT}/kipo_guides.py",
+        "mcp"
+      ],
+      "env": {
+        "PYTHONIOENCODING": "utf-8"
+      }
+    }
+  }
+}

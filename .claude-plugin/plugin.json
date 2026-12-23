@@ -1,0 +1,23 @@
+{
+  "name": "kipo-guides-mcp",
+  "version": "1.0.0",
+  "description": "지식재산처(구 특허청)·특허심판원 5대 IP 영역(특허·실용신안 / 디자인 / 상표 / 공통 절차·등록 / 심판) 공식 1차 원전 45종을 로컬에서 직접 수집·구조화하여 조회하는 오픈소스 MCP 서버 및 플러그인 (ABC특허법률사무소 공개).",
+  "author": {
+    "name": "ABC IP LAW (ABC특허법률사무소)",
+    "url": "https://abcip.co.kr"
+  },
+  "license": "Apache-2.0",
+  "keywords": [
+    "KIPO",
+    "MCP",
+    "patent",
+    "design",
+    "trademark",
+    "특허",
+    "디자인",
+    "상표",
+    "심판",
+    "심사기준",
+    "우선심사"
+  ]
+}
