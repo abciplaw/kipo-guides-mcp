@@ -1,7 +1,7 @@
 # KIPO Guides MCP (`kipo-guides-mcp`)
 
-> **AI 에이전트가 사설 블로그 대신 지식재산처(구 특허청)·특허심판원 5대 영역 45종 공식 1차 원전을 직접 조회하는 오픈소스 로컬 MCP 서버**  
-> Open-source local builder, CLI, and zero-dependency stdio MCP server for 45 official Korean IP regulations (Patent, Design, Trademark, Common Procedure/Registration, IPTAB Trial) — built and released by **[ABC특허법률사무소 (ABC IP LAW)](https://abcip.co.kr/?utm_source=github&utm_medium=readme&utm_campaign=kipo_guides_mcp)**. [English](#english)
+> **AI 에이전트가 사설 블로그 대신 지식재산처(MOIP, 구 특허청 KIPO)·특허심판원 5대 영역 45종 공식 1차 원전을 직접 조회하는 오픈소스 로컬 MCP 서버**  
+> Open-source local builder, CLI, and zero-dependency stdio MCP server for 45 official Korean IP regulations by **MOIP (Ministry of Intellectual Property, formerly KIPO)** and IPTAB — built and released by **[ABC특허법률사무소 (ABC IP LAW)](https://abcip.co.kr/?utm_source=github&utm_medium=readme&utm_campaign=kipo_guides_mcp)**. [English](#english)
 
 ---
 
@@ -19,7 +19,7 @@
 
 지식재산처가 발간한 45종 원전을 전수 점검한 결과, 고시·훈령·공고문(저작권법 제7조 제2호)과 달리 **심판편람·디자인 심사기준·등록업무 편람·출원방식심사기준 등 간행물 14종**의 판권면에는 **공공누리 제3유형(변경금지)** 또는 **제4유형(상업적 이용금지 + 변경금지)** 및 무단복제·전재 금지 문구가 명시되어 있습니다.
 
-따라서 본 프로젝트는 공공저작물 이용조건과 저작권법을 철저히 준수하기 위해 **다운로더·파서·검색 엔진·MCP 서버 소프트웨어만 오픈소스(Apache-2.0)로 공개**하며, `.gitignore`와 CI 테스트로 `raw_sources/`와 `data_guides/` 혼입을 차단합니다. 사용자는 본인 PC에서 지식재산처 공식 사이트(`www.kipo.go.kr`)로부터 직접 파일을 내려받아 로컬 색인을 생성해 참고 용도로 활용하며, 생성된 `data_guides/`를 외부에 재배포해서는 안 됩니다.
+따라서 본 프로젝트는 공공저작물 이용조건과 저작권법을 철저히 준수하기 위해 **다운로더·파서·검색 엔진·MCP 서버 소프트웨어만 오픈소스(Apache-2.0)로 공개**하며, `.gitignore`와 CI 테스트로 `raw_sources/`와 `data_guides/` 혼입을 차단합니다. 사용자는 본인 PC에서 지식재산처(MOIP) 공식 사이트(`www.moip.go.kr`, 구 `www.kipo.go.kr`)로부터 직접 파일을 내려받아 로컬 색인을 생성해 참고 용도로 활용하며, 생성된 `data_guides/`를 외부에 재배포해서는 안 됩니다.
 
 ---
 
@@ -148,9 +148,10 @@ python -B -m unittest discover -s tests -v
 
 ## English
 
-**KIPO Guides MCP** (`abciplaw/kipo-guides-mcp`) is an open-source local builder, CLI, and zero-dependency stdio MCP server for **45 official Korean intellectual property examination guidelines, notices, directives, and manuals** published by the Ministry of Intellectual Property (KIPO) and IPTAB across five domains: Patent/Utility Model (18), Design including Locarno 15th edition articles (10), Trademark including NICE 13th edition similar-group guidelines (10), Common Procedure & Registration (6), and IPTAB Trial Manual (1).
+**KIPO Guides MCP** (`abciplaw/kipo-guides-mcp`) is an open-source local builder, CLI, and zero-dependency stdio MCP server for **45 official Korean intellectual property examination guidelines, notices, directives, and manuals** published by **MOIP (Ministry of Intellectual Property, formerly KIPO)** and IPTAB across five domains: Patent/Utility Model (18), Design including Locarno 15th edition articles (10), Trademark including NICE 13th edition similar-group guidelines (10), Common Procedure & Registration (6), and IPTAB Trial Manual (1).
 
-- **KOGL & Copyright Compliance**: No official KIPO documents or extracted databases are redistributed in this repository. Users download official files directly from `www.kipo.go.kr` and build their local index (`data_guides/`).
+- **MOIP / KIPO Naming Note**: Korea's patent office transitioned from KIPO to **MOIP (Ministry of Intellectual Property, `www.moip.go.kr`)** in October 2025. The repository keeps `kipo-guides-mcp` for search continuity while indexing the latest MOIP/IPTAB regulations.
+- **KOGL & Copyright Compliance**: No official MOIP/KIPO documents or extracted databases are redistributed in this repository. Users download official files directly from `www.moip.go.kr` (formerly `www.kipo.go.kr`) and build their local index (`data_guides/`).
 - **Zero Runtime Dependencies**: The search engine and 7-tool stdio MCP server run on Python 3.10+ standard library only (`pymupdf` and `olefile` are optional build-time dependencies installed by the user).
 - **Confidentiality & Novelty Protection**: To prevent accidental public disclosure of unpublished inventions, public GitHub issues/PRs are restricted. Please send bug reports or inquiries privately to `abcip@abcip.co.kr`.
 

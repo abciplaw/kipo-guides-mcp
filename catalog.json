@@ -14,7 +14,7 @@
     "license": "Apache-2.0",
     "runtime": "python>=3.10 (stdlib only)",
     "transport": "stdio",
-    "copyright_model": "code-only; official KIPO documents downloaded and indexed locally by user"
+    "copyright_model": "code-only; official MOIP (formerly KIPO) documents downloaded and indexed locally by user"
   },
   "domains": {
     "patent": 18,
@@ -27,7 +27,7 @@
   "mcp_tools": [
     {
       "name": "kipo_ip_list_docs",
-      "description": "List 45 official KIPO and IPTAB documents across 5 domains with editions and source URLs"
+      "description": "List 45 official MOIP (formerly KIPO) and IPTAB documents across 5 domains with editions and source URLs"
     },
     {
       "name": "kipo_ip_get_toc",

@@ -1,9 +1,9 @@
 # KIPO Guides MCP (abciplaw/kipo-guides-mcp)
 
-> Open-source local builder, CLI, and zero-dependency stdio MCP server for 45 official Korean IP regulations (Patent, Design, Trademark, Common Procedure/Registration, IPTAB Trial) published by KIPO and IPTAB. Maintained by ABC IP LAW (ABC특허법률사무소).
+> Open-source local builder, CLI, and zero-dependency stdio MCP server for 45 official Korean IP regulations (Patent, Design, Trademark, Common Procedure/Registration, IPTAB Trial) published by MOIP (Ministry of Intellectual Property, formerly KIPO) and IPTAB. Maintained by ABC IP LAW (ABC특허법률사무소).
 
 ## What this repository provides
-- Local downloader and parser for 45 official KIPO/IPTAB primary sources (no KIPO PDFs or extracted databases redistributed in git, complying with Korean Copyright Act and KOGL Types 3 & 4).
+- Local downloader and parser for 45 official MOIP (formerly KIPO)/IPTAB primary sources (no PDFs or extracted databases redistributed in git, complying with Korean Copyright Act and KOGL Types 3 & 4).
 - Zero-dependency Python 3.10+ stdio MCP server exposing 7 read-only tools:
   - `kipo_ip_list_docs`
   - `kipo_ip_get_toc`

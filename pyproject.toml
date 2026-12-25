@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "kipo-guides-mcp"
 version = "1.0.0"
-description = "Open-source local builder, CLI, and zero-dependency stdio MCP server for 45 official Korean IP regulations across 5 domains (Patent, Design, Trademark, Common Procedure/Registration, IPT Trial) — by ABC IP LAW"
+description = "Open-source local builder, CLI, and zero-dependency stdio MCP server for 45 official Korean IP regulations by MOIP (formerly KIPO) & IPTAB across 5 domains — by ABC IP LAW"
 readme = "README.md"
 license = {text = "Apache-2.0"}
 authors = [{name = "ABC IP LAW (ABC특허법률사무소)"}]
