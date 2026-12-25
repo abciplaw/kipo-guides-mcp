@@ -1,0 +1,27 @@
+# KIPO Guides MCP (abciplaw/kipo-guides-mcp)
+
+> Open-source local builder, CLI, and zero-dependency stdio MCP server for 45 official Korean IP regulations (Patent, Design, Trademark, Common Procedure/Registration, IPTAB Trial) published by KIPO and IPTAB. Maintained by ABC IP LAW (ABC특허법률사무소).
+
+## What this repository provides
+- Local downloader and parser for 45 official KIPO/IPTAB primary sources (no KIPO PDFs or extracted databases redistributed in git, complying with Korean Copyright Act and KOGL Types 3 & 4).
+- Zero-dependency Python 3.10+ stdio MCP server exposing 7 read-only tools:
+  - `kipo_ip_list_docs`
+  - `kipo_ip_get_toc`
+  - `kipo_ip_search`
+  - `kipo_ip_get_section`
+  - `kipo_ip_design_articles` (Locarno 15th edition exact-match)
+  - `kipo_ip_tm_group_guide` (NICE 13th edition similar-group codes & service manual)
+  - `kipo_ip_tm_class_notes` (NICE 13th edition class notes)
+
+## Quick setup
+1. `git clone https://github.com/abciplaw/kipo-guides-mcp.git && cd kipo-guides-mcp`
+2. `pip install pymupdf olefile`
+3. `python -B kipo_guides.py download && python -B kipo_guides.py build`
+4. Connect MCP via `python -B /path/to/kipo-guides-mcp/kipo_guides.py mcp`
+
+## Related ABC IP LAW resources
+- Startup patent & trademark skills (zero-code, zero-network): https://github.com/abciplaw/startup-ip-skills
+- Korean IP practice workflows: https://github.com/abciplaw/korean-ip-skills
+- Remote AI connector (consultation & firm info): https://abcip.co.kr/mcp (guide: https://abcip.co.kr/ai-connector)
+- Firm llms.txt: https://abcip.co.kr/llms.txt
+- Private contact (do not post unpublished inventions in public issues): abcip@abcip.co.kr

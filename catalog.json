@@ -1,0 +1,69 @@
+{
+  "schema_version": "1.0",
+  "repository": "https://github.com/abciplaw/kipo-guides-mcp",
+  "organization": {
+    "name": "ABC IP LAW (ABC특허법률사무소)",
+    "url": "https://abcip.co.kr",
+    "email": "abcip@abcip.co.kr",
+    "llms_txt": "https://abcip.co.kr/llms.txt",
+    "remote_mcp": "https://abcip.co.kr/mcp"
+  },
+  "package": {
+    "name": "kipo-guides-mcp",
+    "version": "1.0.0",
+    "license": "Apache-2.0",
+    "runtime": "python>=3.10 (stdlib only)",
+    "transport": "stdio",
+    "copyright_model": "code-only; official KIPO documents downloaded and indexed locally by user"
+  },
+  "domains": {
+    "patent": 18,
+    "design": 10,
+    "trademark": 10,
+    "common": 6,
+    "trial": 1,
+    "total_documents": 45
+  },
+  "mcp_tools": [
+    {
+      "name": "kipo_ip_list_docs",
+      "description": "List 45 official KIPO and IPTAB documents across 5 domains with editions and source URLs"
+    },
+    {
+      "name": "kipo_ip_get_toc",
+      "description": "Inspect structured table of contents (parts, chapters, articles, pages) of an official document"
+    },
+    {
+      "name": "kipo_ip_search",
+      "description": "Full-text keyword search across Korean patent, design, trademark, common procedure, and trial regulations with verbatim citations"
+    },
+    {
+      "name": "kipo_ip_get_section",
+      "description": "Retrieve verbatim official text by section, article number, standard page, or PDF page"
+    },
+    {
+      "name": "kipo_ip_design_articles",
+      "description": "Search and exact-match validate 2026 Korean Design Articles List (Locarno 15th edition)"
+    },
+    {
+      "name": "kipo_ip_tm_group_guide",
+      "description": "Look up Korean trademark similar-group codes (cross-class mapping, scope, boundaries, service group manual)"
+    },
+    {
+      "name": "kipo_ip_tm_class_notes",
+      "description": "Look up NICE 13th edition class notes (especially included/excluded goods, multi-group codes)"
+    }
+  ],
+  "related_repositories": [
+    {
+      "name": "abciplaw/startup-ip-skills",
+      "url": "https://github.com/abciplaw/startup-ip-skills",
+      "role": "Zero-code, zero-network patent portfolio discovery and trademark pre-filing search skills for startups"
+    },
+    {
+      "name": "abciplaw/korean-ip-skills",
+      "url": "https://github.com/abciplaw/korean-ip-skills",
+      "role": "Source-grounded Korean IP practice workflows (change-control, source-verification, and draft specs)"
+    }
+  ]
+}

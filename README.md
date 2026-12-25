@@ -1,7 +1,7 @@
 # KIPO Guides MCP (`kipo-guides-mcp`)
 
 > **AI 에이전트가 사설 블로그 대신 지식재산처(구 특허청)·특허심판원 5대 영역 45종 공식 1차 원전을 직접 조회하는 오픈소스 로컬 MCP 서버**  
-> Open-source local builder, CLI, and zero-dependency stdio MCP server for 45 official Korean IP regulations (Patent, Design, Trademark, Common Procedure/Registration, IPT Trial) — built and released by **[ABC특허법률사무소 (ABC IP LAW)](https://abcip.co.kr)**.
+> Open-source local builder, CLI, and zero-dependency stdio MCP server for 45 official Korean IP regulations (Patent, Design, Trademark, Common Procedure/Registration, IPTAB Trial) — built and released by **[ABC특허법률사무소 (ABC IP LAW)](https://abcip.co.kr/?utm_source=github&utm_medium=readme&utm_campaign=kipo_guides_mcp)**. [English](#english)
 
 ---
 
@@ -9,7 +9,7 @@
 
 실무에서 AI 에이전트에게 *"상표 우선심사 시 같은 유사군코드 지정상품 사용증빙 기준"*, *"특허 진보성 결합 동기 판단"*, *"2026년 로카르노 15판 디자인 정식 물품명칭"* 등을 물으면, 일반 웹검색에 의존한 에이전트는 **오래된 사설 블로그 글이나 불확실한 기억**을 출처로 삼아 잘못된 실무 안내를 하는 경우가 잦습니다.
 
-**`kipo-guides-mcp`**는 지식재산처·특허심판원이 대국민 공개한 **5개 IP 영역 45종 공식 원전(PDF · HWPX · OLE HWP · DOCX)**을 사용자 PC에서 직접 수집·구조화하여, Claude Code · Codex · Cursor · Antigravity · Claude Desktop 등 모든 MCP 호환 에이전트가 **정확한 문서명·판수·조항·기준쪽·PDF 페이지 출처**와 함께 1차 원문을 즉시 조회할 수 있게 해줍니다.
+**`abciplaw/kipo-guides-mcp`**는 지식재산처·특허심판원이 대국민 공개한 **5개 IP 영역 45종 공식 원전(PDF · HWPX · OLE HWP · DOCX)**을 사용자 PC에서 직접 수집·구조화하여, Claude Code · Codex · Cursor · Antigravity · Claude Desktop 등 모든 MCP 호환 에이전트가 **정확한 문서명·판수·조항·기준쪽·PDF 페이지 출처**와 함께 1차 원문을 즉시 조회할 수 있게 해줍니다.
 
 ---
 
@@ -19,7 +19,7 @@
 
 지식재산처가 발간한 45종 원전을 전수 점검한 결과, 고시·훈령·공고문(저작권법 제7조 제2호)과 달리 **심판편람·디자인 심사기준·등록업무 편람·출원방식심사기준 등 간행물 14종**의 판권면에는 **공공누리 제3유형(변경금지)** 또는 **제4유형(상업적 이용금지 + 변경금지)** 및 무단복제·전재 금지 문구가 명시되어 있습니다.
 
-따라서 본 프로젝트는 공공저작물 이용조건과 저작권법을 철저히 준수하기 위해 **다운로더·파서·검색 엔진·MCP 서버 소프트웨어만 오픈소스(Apache-2.0)로 공개**하며, `.gitignore`로 `raw_sources/`와 `data_guides/`를 차단합니다. 사용자는 본인 PC에서 지식재산처 공식 사이트(`www.kipo.go.kr`)로부터 직접 파일을 내려받아 로컬 색인을 생성해 참고 용도로 활용하며, 생성된 `data_guides/`를 외부에 재배포해서는 안 됩니다.
+따라서 본 프로젝트는 공공저작물 이용조건과 저작권법을 철저히 준수하기 위해 **다운로더·파서·검색 엔진·MCP 서버 소프트웨어만 오픈소스(Apache-2.0)로 공개**하며, `.gitignore`와 CI 테스트로 `raw_sources/`와 `data_guides/` 혼입을 차단합니다. 사용자는 본인 PC에서 지식재산처 공식 사이트(`www.kipo.go.kr`)로부터 직접 파일을 내려받아 로컬 색인을 생성해 참고 용도로 활용하며, 생성된 `data_guides/`를 외부에 재배포해서는 안 됩니다.
 
 ---
 
@@ -41,10 +41,10 @@
 
 ### 1단계: 저장소 클론 및 빌드 의존성 설치 (최초 1회)
 
-런타임 조회와 MCP 서버 실행은 **Python 3.10+ 표준 라이브러리만** 사용합니다. 최초 1회 PDF/HWP 파싱 빌드 시에만 `pymupdf`와 `olefile`이 필요합니다.
+런타임 조회와 MCP 서버 실행은 **Python 3.10+ 표준 라이브러리만** 사용합니다. 최초 1회 PDF/HWP 파싱 빌드 시에만 사용자가 `pymupdf`(AGPL-3.0, 본 저장소 미번들)와 `olefile`을 직접 설치해 사용합니다.
 
 ```bash
-git clone https://github.com/mks-joy/kipo-guides-mcp.git
+git clone https://github.com/abciplaw/kipo-guides-mcp.git
 cd kipo-guides-mcp
 pip install pymupdf olefile
 ```
@@ -84,7 +84,7 @@ claude mcp add -s user kipo-guides-mcp -- python -B "/path/to/kipo-guides-mcp/ki
 
 ### Codex (`~/.codex/config.toml`)
 ```toml
-[mcp_servers.kipo_guides_mcp]
+[mcp_servers.kipo-guides-mcp]
 command = "python"
 args = ["-B", "/path/to/kipo-guides-mcp/kipo_guides.py", "mcp"]
 ```
@@ -120,17 +120,44 @@ args = ["-B", "/path/to/kipo-guides-mcp/kipo_guides.py", "mcp"]
 
 ---
 
-## 테스트 실행
+## 테스트 및 정기 점검
 
 ```bash
 python -B -m unittest discover -s tests -v
 ```
-*(네트워크나 사전 다운로드 없이 합성 픽스처 기반으로 엔진·다운로더 스펙·MCP 7종 프로토콜을 검증합니다.)*
+*(네트워크나 사전 다운로드 없이 합성 픽스처 기반으로 엔진·다운로더 스펙·MCP 7종 프로토콜 및 공공누리 무원문 준수를 검증하며, GitHub Actions CI가 변경 시 및 매월 자동 점검을 수행합니다.)*
+
+---
+
+## ABC IP LAW 오픈소스 IP 툴킷 & 원격 커넥터
+
+| 저장소 / 서비스 | 대상 | 핵심 기능 |
+|---|---|---|
+| **[abciplaw/startup-ip-skills](https://github.com/abciplaw/startup-ip-skills)** | 스타트업·개발팀 | 실행 코드 0줄·네트워크 0 보안 보증 특허 포트폴리오 발굴 + 선행상표 검색(키프리스 검색식) 스킬 |
+| **[abciplaw/kipo-guides-mcp](https://github.com/abciplaw/kipo-guides-mcp)** *(현재 저장소)* | 변리사·IP팀·개발자 | 지식재산처·특허심판원 5대 영역 45종 공식 심사기준·로카르노·니스 로컬 MCP 서버 & CLI |
+| **[abciplaw/korean-ip-skills](https://github.com/abciplaw/korean-ip-skills)** | IP 실무자·연구자 | 근거 검증(`source-verification`)·수정 범위 통제(`change-control`) 등 한국 IP 실무 워크플로 |
+| **[abcip.co.kr AI 커넥터 (원격 MCP)](https://abcip.co.kr/ai-connector?utm_source=github&utm_medium=readme&utm_campaign=kipo_guides_mcp)** | Claude·ChatGPT·Codex 사용자 | 설치 없이 `https://abcip.co.kr/mcp` 연결로 사무소 정보·비용 원칙 확인 및 변리사 상담 접수 |
+
+## 문의 및 신규성 보호 안내
+
+- **공개 Issues·PR 제한 안내**: 출원 전 발명이나 사건 정보가 공개 게시판에 실수로 올라가면 공지로 간주되어 **특허 신규성을 상실할 위험**이 있습니다. 이용자 보호를 위해 공개 Issues·PR 작성은 제한하며, 모든 버그 제보·개선 의견·원전 URL 변경 알림·상담 문의는 비공개 메일로 받습니다.
+- **비공개 메일**: `abcip@abcip.co.kr`
+- **홈페이지**: [abcip.co.kr](https://abcip.co.kr/?utm_source=github&utm_medium=readme&utm_campaign=kipo_guides_mcp) · AI 에이전트 안내: [abcip.co.kr/llms.txt](https://abcip.co.kr/llms.txt)
+
+---
+
+## English
+
+**KIPO Guides MCP** (`abciplaw/kipo-guides-mcp`) is an open-source local builder, CLI, and zero-dependency stdio MCP server for **45 official Korean intellectual property examination guidelines, notices, directives, and manuals** published by the Ministry of Intellectual Property (KIPO) and IPTAB across five domains: Patent/Utility Model (18), Design including Locarno 15th edition articles (10), Trademark including NICE 13th edition similar-group guidelines (10), Common Procedure & Registration (6), and IPTAB Trial Manual (1).
+
+- **KOGL & Copyright Compliance**: No official KIPO documents or extracted databases are redistributed in this repository. Users download official files directly from `www.kipo.go.kr` and build their local index (`data_guides/`).
+- **Zero Runtime Dependencies**: The search engine and 7-tool stdio MCP server run on Python 3.10+ standard library only (`pymupdf` and `olefile` are optional build-time dependencies installed by the user).
+- **Confidentiality & Novelty Protection**: To prevent accidental public disclosure of unpublished inventions, public GitHub issues/PRs are restricted. Please send bug reports or inquiries privately to `abcip@abcip.co.kr`.
 
 ---
 
 ## 라이선스 및 제작
 
-- **라이선스**: [Apache License 2.0](LICENSE) (재배포 시 [`NOTICE`](NOTICE) 보존 필요)
-- **개발 및 공개**: **[ABC특허법률사무소 (ABC IP LAW)](https://abcip.co.kr)**  
+- **라이선스**: [Apache License 2.0](LICENSE) (재배포 시 [`NOTICE`](NOTICE) 보존 필요; `ABC특허법률사무소`·`ABC IP LAW`·`abciplaw` 명칭과 로고 제외)
+- **개발 및 공개**: **[ABC특허법률사무소 (ABC IP LAW)](https://abcip.co.kr/?utm_source=github&utm_medium=readme&utm_campaign=kipo_guides_mcp)**  
   본 도구는 공식 1차 원전 검색 보조 소프트웨어이며, 개별 사건의 법적 판단·등록 가능성·침해 여부 판단은 반드시 변리사의 전문 검토를 거쳐야 합니다.
