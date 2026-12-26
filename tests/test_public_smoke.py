@@ -19,7 +19,7 @@ SRC_DIR = PROJECT_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from kipo_guides.downloader import STATIC_SOURCES  # noqa: E402
+from kipo_guides.downloader import STATIC_SOURCES, parse_latest_content_edition  # noqa: E402
 from kipo_guides.engine import GuidesHubEngine  # noqa: E402
 
 
@@ -198,20 +198,63 @@ class TestPublicCodeOnlyRepo(unittest.TestCase):
             self.assertEqual(bad, [], f"KIPO data must never be tracked in public repo: {bad}")
 
     def test_source_catalog_integrity(self) -> None:
-        self.assertGreaterEqual(len(STATIC_SOURCES), 40)
+        self.assertGreaterEqual(len(STATIC_SOURCES), 46)
+        doc_ids = {s.doc_id for s in STATIC_SOURCES}
+        for required_2027 in (
+            "tm_similar_criteria_2027_rules",
+            "tm_goods_notice_2027",
+            "design_articles_2027_reason",
+        ):
+            self.assertIn(required_2027, doc_ids)
         domains = {s.domain for s in STATIC_SOURCES}
         for dom in ("patent", "design", "trademark", "common"):
             self.assertIn(dom, domains)
         for s in STATIC_SOURCES:
             self.assertTrue(
-                s.source_page_url.startswith("https://www.kipo.go.kr/"),
+                s.source_page_url.startswith("https://www.moip.go.kr/"),
                 f"Invalid source_page_url for {s.doc_id}: {s.source_page_url}",
             )
             if s.download_url is not None:
                 self.assertTrue(
-                    s.download_url.startswith("https://www.kipo.go.kr/"),
+                    s.download_url.startswith("https://www.moip.go.kr/"),
                     f"Invalid download_url for {s.doc_id}: {s.download_url}",
                 )
+
+    def test_dynamic_edition_parser_upgrades_to_newer_year(self) -> None:
+        sample_pub_html = '''
+        <h3 class="mtit">유사상품 심사기준(니스13판, 2027)<span>(2027.01)</span></h3>
+        <div class="mtitle">
+          <p><a href="/ko/kpoContFileDown.do?seq=30&amp;fileNum=27" title="유사상품 심사기준(니스 제13판 2027)PDF 다운로드">유사상품</a></p>
+          <p><a href="/ko/kpoContFileDown.do?seq=30&amp;fileNum=25" title="유사상품 심사기준(니스 제13판 기준)PDF 다운로드">구판</a></p>
+        </div>
+        <h3 class="mtit">디자인 물품류별 물품목록<span>(2027)</span></h3>
+        <div class="mtitle">
+          <p><a href="/ko/kpoContFileDown.do?seq=30&amp;fileNum=26" title="디자인 물품류별 물품목록(2027년)PDF 다운로드">2027</a></p>
+          <p><a href="/ko/kpoContFileDown.do?seq=30&amp;fileNum=24" title="디자인 물품류별 물품목록(2026년)PDF 다운로드">2026</a></p>
+        </div>
+        '''
+        da = parse_latest_content_edition(sample_pub_html, "design_articles_2026")
+        self.assertIsNotNone(da)
+        assert da is not None
+        self.assertEqual(da["year"], "2027")
+        self.assertTrue(da["download_url"].endswith("seq=30&fileNum=26"))
+
+        tm = parse_latest_content_edition(sample_pub_html, "tm_similar_criteria")
+        self.assertIsNotNone(tm)
+        assert tm is not None
+        self.assertEqual(tm["year"], "2027")
+        self.assertTrue(tm["download_url"].endswith("seq=30&fileNum=27"))
+
+        sample_design_exam_html = '''
+        <h3 class="mtit">디자인 심사기준<span>(2027.01.01)</span></h3>
+        <div class="mtitle"><span>디자인 심사기준</span>
+        <a class="btn" href="/ko/kpoContFileDown.do?seq=8&amp;fileNum=8" title="PDF 다운로드">PDF</a></div>
+        '''
+        de = parse_latest_content_edition(sample_design_exam_html, "design_exam")
+        self.assertIsNotNone(de)
+        assert de is not None
+        self.assertTrue(de["download_url"].endswith("seq=8&fileNum=8"))
+        self.assertIn("2027.01.01", de["edition"])
 
     def test_missing_data_guides_helpful_error(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -255,6 +298,23 @@ class TestPublicCodeOnlyRepo(unittest.TestCase):
 
             tc = eng.get_tm_class_notes("09")
             self.assertEqual(tc["class_no"], "09")
+
+            # Verify 2027 revision notices when 2027 docs are present in meta.json
+            meta_obj = json.loads((data_dir / "meta.json").read_text(encoding="utf-8"))
+            meta_obj["documents"].extend(
+                [
+                    {"doc_id": "tm_similar_criteria_2027_rules", "domain": "trademark"},
+                    {"doc_id": "design_articles_2027_reason", "domain": "design"},
+                ]
+            )
+            _write_json(data_dir / "meta.json", meta_obj)
+            eng2 = GuidesHubEngine(guides_dir=data_dir)
+            da2 = eng2.search_design_articles("아이스크림")
+            self.assertIn("revision_notice", da2)
+            self.assertIn("2026-23호", da2["revision_notice"])
+            tg2 = eng2.get_tm_group_guide("G390802")
+            self.assertIn("latest_rules_notice", tg2)
+            self.assertIn("예규 제9호", tg2["latest_rules_notice"])
 
             # Verify stdio MCP server against synthetic fixture via KIPO_GUIDES_DATA_DIR
             reqs = [

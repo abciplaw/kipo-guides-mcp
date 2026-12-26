@@ -10,7 +10,7 @@
   },
   "package": {
     "name": "kipo-guides-mcp",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "license": "Apache-2.0",
     "runtime": "python>=3.10 (stdlib only)",
     "transport": "stdio",
@@ -18,16 +18,16 @@
   },
   "domains": {
     "patent": 18,
-    "design": 10,
-    "trademark": 10,
+    "design": 11,
+    "trademark": 12,
     "common": 6,
     "trial": 1,
-    "total_documents": 45
+    "total_documents": 48
   },
   "mcp_tools": [
     {
       "name": "kipo_ip_list_docs",
-      "description": "List 45 official MOIP (formerly KIPO) and IPTAB documents across 5 domains with editions and source URLs"
+      "description": "List 48 official MOIP (formerly KIPO) and IPTAB documents (including 2027.1.1 effective revisions) across 5 domains with editions and source URLs"
     },
     {
       "name": "kipo_ip_get_toc",
@@ -43,7 +43,7 @@
     },
     {
       "name": "kipo_ip_design_articles",
-      "description": "Search and exact-match validate 2026 Korean Design Articles List (Locarno 15th edition)"
+      "description": "Search and exact-match validate MOIP Korean Design Articles List (with 2027.1.1 Locarno 16th revision notice & auto-upgrade on clean book publication)"
     },
     {
       "name": "kipo_ip_tm_group_guide",

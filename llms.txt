@@ -1,16 +1,16 @@
 # KIPO Guides MCP (abciplaw/kipo-guides-mcp)
 
-> Open-source local builder, CLI, and zero-dependency stdio MCP server for 45 official Korean IP regulations (Patent, Design, Trademark, Common Procedure/Registration, IPTAB Trial) published by MOIP (Ministry of Intellectual Property, formerly KIPO) and IPTAB. Maintained by ABC IP LAW (ABC특허법률사무소).
+> Open-source local builder, CLI, and zero-dependency stdio MCP server for 48 official Korean IP regulations (Patent, Design, Trademark, Common Procedure/Registration, IPTAB Trial — including 2027.1.1 effective MOIP revisions) published by MOIP (Ministry of Intellectual Property, formerly KIPO) and IPTAB. Maintained by ABC IP LAW (ABC특허법률사무소).
 
 ## What this repository provides
-- Local downloader and parser for 45 official MOIP (formerly KIPO)/IPTAB primary sources (no PDFs or extracted databases redistributed in git, complying with Korean Copyright Act and KOGL Types 3 & 4).
+- Local downloader (with live MOIP content-page edition discovery) and parser for 48 official MOIP (formerly KIPO)/IPTAB primary sources (no PDFs or extracted databases redistributed in git, complying with Korean Copyright Act and KOGL Types 3 & 4).
 - Zero-dependency Python 3.10+ stdio MCP server exposing 7 read-only tools:
   - `kipo_ip_list_docs`
   - `kipo_ip_get_toc`
   - `kipo_ip_search`
   - `kipo_ip_get_section`
-  - `kipo_ip_design_articles` (Locarno 15th edition exact-match)
-  - `kipo_ip_tm_group_guide` (NICE 13th edition similar-group codes & service manual)
+  - `kipo_ip_design_articles` (MOIP Design Articles exact-match + 2027.1.1 Locarno 16th revision notice)
+  - `kipo_ip_tm_group_guide` (NICE 13th similar-group codes & service manual + 2027.1.1 예규 제9호 notice)
   - `kipo_ip_tm_class_notes` (NICE 13th edition class notes)
 
 ## Quick setup
