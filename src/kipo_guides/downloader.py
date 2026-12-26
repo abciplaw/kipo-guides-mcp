@@ -1,9 +1,10 @@
-"""Official KIPO IP regulations raw-source collector and provenance manifest builder.
+"""Official MOIP (formerly KIPO) IP regulations raw-source collector and provenance manifest builder.
 
-Downloads official PDF/HWPX primary guidelines, notices, manuals, and classification
-lists from https://www.kipo.go.kr into `raw_sources/<domain>/`, copies existing local
-trademark primary PDFs read-only from `~/Downloads/`, verifies file magic bytes
-(rejecting HTML error responses), and writes `data_guides/sources_manifest.json`.
+Downloads official PDF/HWPX/HWP/DOCX primary guidelines, notices, manuals, and classification
+lists from https://www.moip.go.kr into `raw_sources/<domain>/`, dynamically resolves newer
+editions on MOIP content pages when available, copies optional local trademark primary PDFs
+read-only from `~/Downloads/`, verifies file magic bytes (rejecting HTML error responses),
+and writes `data_guides/sources_manifest.json`.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -26,7 +27,7 @@ DEFAULT_RAW_DIR = PROJECT_ROOT / "raw_sources"
 DEFAULT_GUIDES_DIR = PROJECT_ROOT / "data_guides"
 KST = timezone(timedelta(hours=9))
 
-BASE_URL = "https://www.kipo.go.kr"
+BASE_URL = "https://www.moip.go.kr"
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -77,13 +78,35 @@ STATIC_SOURCES: list[SourceSpec] = [
         doc_id="tm_similar_criteria",
         domain="trademark",
         title="유사상품 심사기준 (니스 제13판 기준)",
-        edition="지식재산처 예규 제6호 (2026.01.06. 시행 / 2026.03. 발행)",
+        edition="지식재산처 예규 제6호 (2026.01.06. 시행 / 2026.03. 발행 책자 PDF)",
         filename="유사상품_심사기준_니스제13판_2026.pdf",
         expected_format="pdf",
         source_page_url=f"{BASE_URL}/ko/kpoContentView.do?menuCd=SCD0201119",
         download_url=f"{BASE_URL}/ko/kpoContFileDown.do?seq=30&fileNum=25",
         local_downloads_name="유사상품 심사기준(니스 제13판 기준).pdf",
         parser_hint="tm_similar_criteria",
+    ),
+    SourceSpec(
+        doc_id="tm_similar_criteria_2027_rules",
+        domain="trademark",
+        title="유사상품 심사기준 (총칙 · 2027.1.1 시행 개정)",
+        edition="지식재산처 예규 제9호 (2026.12.24. 일부개정, 2027.01.01. 시행)",
+        filename="유사상품_심사기준_총칙_예규제9호_20270101.hwpx",
+        expected_format="hwpx",
+        source_page_url=f"{BASE_URL}/ko/kpoBultnDetail.do?aprchId=BUT0000047&menuCd=SCD0200639&ntatcSeq=19780&sysCd=SCD02",
+        download_url=f"{BASE_URL}/ko/kpoBultnFileDown.do?ntatcSeq=19780&ntatcAtflSeq=1&sysCd=SCD02&aprchId=BUT0000047",
+        parser_hint="hwpx_statutory",
+    ),
+    SourceSpec(
+        doc_id="tm_goods_notice_2027",
+        domain="trademark",
+        title="상품의 명칭과 류 구분에 관한 고시 (2027.1.1 시행)",
+        edition="지식재산처고시 제2026-27호 (2026.12.24. 개정, 2027.01.01. 시행)",
+        filename="상품의_명칭과_류구분에_관한_고시_제2026-27호_20270101.hwpx",
+        expected_format="hwpx",
+        source_page_url=f"{BASE_URL}/ko/kpoBultnDetail.do?aprchId=BUT0000047&menuCd=SCD0200639&ntatcSeq=19779&sysCd=SCD02",
+        download_url=f"{BASE_URL}/ko/kpoBultnFileDown.do?ntatcSeq=19779&ntatcAtflSeq=3&sysCd=SCD02&aprchId=BUT0000047",
+        parser_hint="hwpx_statutory",
     ),
     SourceSpec(
         doc_id="tm_service_guide",
@@ -423,6 +446,16 @@ STATIC_SOURCES: list[SourceSpec] = [
         parser_hint="design_articles",
     ),
     SourceSpec(
+        doc_id="design_articles_2027_reason",
+        domain="design",
+        title="물품류별 물품목록 (2027.1.1 시행 · 로카르노 제16판) 조문별 제·개정이유서",
+        edition="지식재산처고시 제2026-23호 (2026.12.09. 개정, 2027.01.01. 시행)",
+        filename="물품류별_물품목록_제2026-23호_제개정이유서_20270101.pdf",
+        expected_format="pdf",
+        source_page_url=f"{BASE_URL}/ko/kpoBultnDetail.do?aprchId=BUT0000047&menuCd=SCD0200639&ntatcSeq=19771&sysCd=SCD02",
+        download_url=f"{BASE_URL}/ko/kpoBultnFileDown.do?ntatcSeq=19771&ntatcAtflSeq=2&sysCd=SCD02&aprchId=BUT0000047",
+    ),
+    SourceSpec(
         doc_id="design_drawing_guide",
         domain="design",
         title="디자이너를 위한 디자인출원도면 작성 가이드북",
@@ -664,11 +697,148 @@ def _discover_design_priority_notice() -> SourceSpec | None:
     return None
 
 
+DYNAMIC_CONTENT_DOC_IDS = frozenset(
+    {
+        "design_articles_2026",
+        "tm_similar_criteria",
+        "design_exam",
+        "tm_exam",
+        "patent_exam",
+    }
+)
+
+
+def parse_latest_content_edition(html: str, doc_id: str) -> dict[str, str] | None:
+    """Parse live MOIP content page HTML to detect the latest PDF edition & download URL.
+
+    Pure function (no network I/O) so it can be unit-tested offline. Returns a dict with
+    keys among `download_url`, `edition`, `title`, `filename`, or None if no match.
+    """
+    if doc_id == "design_articles_2026":
+        matches = re.findall(
+            r'href="(/ko/kpoContFileDown\.do\?seq=30&(?:amp;)?fileNum=(\d+))"[^>]*'
+            r'title="[^"]*물품류별\s*물품목록\s*\((\d{4})년\)[^"]*"',
+            html,
+        )
+        if not matches:
+            return None
+        best_href, _fnum, best_year = max(matches, key=lambda m: (int(m[2]), int(m[1])))
+        href_clean = best_href.replace("&amp;", "&")
+        return {
+            "download_url": f"{BASE_URL}{href_clean}",
+            "title": f"디자인 물품류별 물품목록 ({best_year}년)",
+            "edition": f"{best_year}년 기준 (지식재산처 간행물 공식 클린 PDF)",
+            "filename": f"디자인_물품류별_물품목록_{best_year}_공식본.pdf",
+            "year": best_year,
+        }
+
+    if doc_id == "tm_similar_criteria":
+        m_block = re.search(
+            r"<h3[^>]*>\s*유사상품\s*심사기준([^<]*)<span>\(([^)]+)\)</span>\s*</h3>(.*?)(?=<h3|\Z)",
+            html,
+            re.S,
+        )
+        if not m_block:
+            return None
+        heading_extra = re.sub(r"\s+", " ", m_block.group(1)).strip()
+        date_tag = m_block.group(2).strip()
+        block_html = m_block.group(3)
+        m_link = re.search(
+            r'href="(/ko/kpoContFileDown\.do\?seq=30&(?:amp;)?fileNum=(\d+))"[^>]*title="([^"]*유사상품[^"]*)"',
+            block_html,
+        )
+        if not m_link:
+            return None
+        href_clean = m_link.group(1).replace("&amp;", "&")
+        year_m = re.search(r"(20\d{2})", date_tag) or re.search(r"(20\d{2})", heading_extra)
+        yr = year_m.group(1) if year_m else "2026"
+        return {
+            "download_url": f"{BASE_URL}{href_clean}",
+            "edition": f"유사상품 심사기준{heading_extra} ({date_tag} 발행 책자 PDF)",
+            "filename": f"유사상품_심사기준_{yr}.pdf",
+            "year": yr,
+        }
+
+    single_doc_patterns = {
+        "design_exam": (r"디자인\s*심사기준", "8", "디자인_심사기준"),
+        "tm_exam": (r"상표심사기준", "7", "상표심사기준"),
+        "patent_exam": (r"특허[ㆍ·\.]실용신안\s*심사기준", "4", "특허_실용신안_심사기준"),
+    }
+    if doc_id in single_doc_patterns:
+        label_pat, seq_no, fname_prefix = single_doc_patterns[doc_id]
+        m_date = re.search(rf"{label_pat}\s*(?:<span>)?\s*\((\d{{4}}\.\d{{2}}\.\d{{2}})\)", html)
+        m_link = re.search(
+            rf'<div\s+class="mtitle">\s*<span>\s*{label_pat}\s*</span>\s*'
+            rf'<a[^>]+href="(/ko/kpoContFileDown\.do\?seq={seq_no}&(?:amp;)?fileNum=(\d+))"',
+            html,
+            re.S,
+        )
+        if not m_link:
+            return None
+        href_clean = m_link.group(1).replace("&amp;", "&")
+        out: dict[str, str] = {"download_url": f"{BASE_URL}{href_clean}"}
+        if m_date:
+            dstr = m_date.group(1)
+            compact = dstr.replace(".", "")
+            out["edition"] = f"{dstr}. 현행 (지식재산처)"
+            out["filename"] = f"{fname_prefix}_{compact}.pdf"
+        return out
+
+    return None
+
+
+def _resolve_live_content_spec(spec: SourceSpec, page_cache: dict[str, str]) -> SourceSpec:
+    """Resolve the latest published PDF URL/edition from MOIP's live content page (with safe fallback)."""
+    if spec.doc_id not in DYNAMIC_CONTENT_DOC_IDS:
+        return spec
+    page_url = spec.source_page_url
+    html = page_cache.get(page_url)
+    if html is None:
+        try:
+            body, _ = _http_fetch(page_url, referer=f"{BASE_URL}/ko/", timeout=30)
+            html = body.decode("utf-8", errors="replace")
+            page_cache[page_url] = html
+        except Exception as exc:
+            print(f"[WARN] Live edition check skipped for {spec.doc_id} ({exc}); using static spec.")
+            return spec
+
+    resolved = parse_latest_content_edition(html, spec.doc_id)
+    if not resolved:
+        return spec
+
+    updates: dict[str, Any] = {}
+    new_url = resolved.get("download_url")
+    if new_url and new_url != spec.download_url:
+        updates["download_url"] = new_url
+        if resolved.get("title"):
+            updates["title"] = resolved["title"]
+        if resolved.get("edition"):
+            updates["edition"] = resolved["edition"]
+        if resolved.get("filename"):
+            updates["filename"] = resolved["filename"]
+        print(
+            f"[DISCOVERED] {spec.doc_id}: upgraded edition -> {resolved.get('edition', new_url)} ({new_url})"
+        )
+    elif resolved.get("edition") and spec.doc_id in ("design_exam", "tm_exam", "patent_exam"):
+        # Same download URL, keep static filename/edition unless date changed
+        m_old = re.search(r"(\d{4}\.\d{2}\.\d{2})", spec.edition)
+        m_new = re.search(r"(\d{4}\.\d{2}\.\d{2})", resolved["edition"])
+        if m_old and m_new and m_new.group(1) > m_old.group(1):
+            updates["edition"] = resolved["edition"]
+            if resolved.get("filename"):
+                updates["filename"] = resolved["filename"]
+            print(f"[DISCOVERED] {spec.doc_id}: edition date updated -> {resolved['edition']}")
+
+    return replace(spec, **updates) if updates else spec
+
+
 def collect_all_sources(
     raw_dir: Path = DEFAULT_RAW_DIR,
     guides_dir: Path = DEFAULT_GUIDES_DIR,
     downloads_dir: Path | None = None,
     force: bool = False,
+    only_doc_ids: list[str] | None = None,
+    resolve_latest: bool = True,
 ) -> dict[str, Any]:
     import pymupdf
     import zipfile
@@ -677,23 +847,33 @@ def collect_all_sources(
     raw_dir.mkdir(parents=True, exist_ok=True)
     guides_dir.mkdir(parents=True, exist_ok=True)
 
+    target_set = {x.strip() for x in only_doc_ids if x.strip()} if only_doc_ids else None
     specs: list[SourceSpec] = list(STATIC_SOURCES)
 
-    # Dynamic discoveries from kipo.go.kr
-    try:
-        trial_spec = _discover_ipt_trial_manual()
-        specs.append(trial_spec)
-    except Exception as exc:
-        print(f"[WARN] Could not inspect IPT trial manual page: {exc}")
+    # Dynamic discoveries from moip.go.kr
+    if target_set is None or "trial_manual" in target_set:
+        try:
+            trial_spec = _discover_ipt_trial_manual()
+            specs.append(trial_spec)
+        except Exception as exc:
+            print(f"[WARN] Could not inspect IPT trial manual page: {exc}")
 
-    try:
-        dp_spec = _discover_design_priority_notice()
-        if dp_spec is not None:
-            specs.append(dp_spec)
-        else:
-            print("[INFO] design_priority_notice not found via SCD0200639 search.")
-    except Exception as exc:
-        print(f"[WARN] Could not search SCD0200639 for design_priority_notice: {exc}")
+    if target_set is None or "design_priority_notice" in target_set:
+        try:
+            dp_spec = _discover_design_priority_notice()
+            if dp_spec is not None:
+                specs.append(dp_spec)
+            else:
+                print("[INFO] design_priority_notice not found via SCD0200639 search.")
+        except Exception as exc:
+            print(f"[WARN] Could not search SCD0200639 for design_priority_notice: {exc}")
+
+    if target_set is not None:
+        specs = [s for s in specs if s.doc_id in target_set]
+
+    page_cache: dict[str, str] = {}
+    if resolve_latest:
+        specs = [_resolve_live_content_spec(s, page_cache) for s in specs]
 
     records: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
@@ -719,12 +899,16 @@ def collect_all_sources(
                     referer=spec.source_page_url,
                     expected_format=spec.expected_format,
                 )
-                origin_method = "downloaded_kipo_go_kr"
+                origin_method = "downloaded_moip_go_kr"
             else:
+                try:
+                    parent_disp = dest.parent.relative_to(PROJECT_ROOT).as_posix()
+                except ValueError:
+                    parent_disp = dest.parent.relative_to(raw_dir).as_posix()
                 reason = (
                     f"Optional local-only source ({spec.local_downloads_name or spec.filename}); "
                     f"obtain official PDF from {spec.source_page_url} or law.go.kr and place in "
-                    f"{dest.parent.relative_to(PROJECT_ROOT).as_posix()}/ or ~/Downloads/"
+                    f"{parent_disp}/ or ~/Downloads/"
                 )
                 skipped_optional.append({"doc_id": spec.doc_id, "domain": spec.domain, "reason": reason})
                 print(f"[SKIP-OPTIONAL] {spec.doc_id}: {reason}")
@@ -742,7 +926,11 @@ def collect_all_sources(
                         1 for n in zf.namelist() if re.match(r"^Contents/section\d+\.xml$", n, re.I)
                     )
 
-            rel_path = dest.relative_to(PROJECT_ROOT).as_posix()
+            domain_rel = dest.relative_to(raw_dir).as_posix()
+            try:
+                rel_path = dest.relative_to(PROJECT_ROOT).as_posix()
+            except ValueError:
+                rel_path = domain_rel
             rec = {
                 "doc_id": spec.doc_id,
                 "domain": spec.domain,
@@ -754,6 +942,7 @@ def collect_all_sources(
                 "download_url": spec.download_url,
                 "origin_method": origin_method,
                 "raw_relpath": rel_path,
+                "raw_domain_relpath": domain_rel,
                 "file_size_bytes": dest.stat().st_size,
                 "file_size_mb": round(dest.stat().st_size / (1024 * 1024), 2),
                 "sha256": _sha256_file(dest),

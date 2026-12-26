@@ -2,8 +2,8 @@
 
 [![KIPO Guides MCP server](https://glama.ai/mcp/servers/abciplaw/kipo-guides-mcp/badges/score.svg)](https://glama.ai/mcp/servers/abciplaw/kipo-guides-mcp)
 
-> **AI 에이전트가 사설 블로그 대신 지식재산처(MOIP, 구 특허청 KIPO)·특허심판원 5대 영역 45종 공식 1차 원전을 직접 조회하는 오픈소스 로컬 MCP 서버**  
-> Open-source local builder, CLI, and zero-dependency stdio MCP server for 45 official Korean IP regulations by **MOIP (Ministry of Intellectual Property, formerly KIPO)** and IPTAB — built and released by **[ABC특허법률사무소 (ABC IP LAW)](https://abcip.co.kr/?utm_source=github&utm_medium=readme&utm_campaign=kipo_guides_mcp)**. [English](#english)
+> **AI 에이전트가 사설 블로그 대신 지식재산처(MOIP, 구 특허청 KIPO)·특허심판원 5대 영역 48종 공식 1차 원전(2027.1.1 시행 개정 포함)을 직접 조회하는 오픈소스 로컬 MCP 서버**  
+> Open-source local builder, CLI, and zero-dependency stdio MCP server for 48 official Korean IP regulations (including 2027.1.1 effective revisions) by **MOIP (Ministry of Intellectual Property, formerly KIPO)** and IPTAB — built and released by **[ABC특허법률사무소 (ABC IP LAW)](https://abcip.co.kr/?utm_source=github&utm_medium=readme&utm_campaign=kipo_guides_mcp)**. [English](#english)
 
 > **Glama MCP Directory**: [glama.ai/mcp/servers/abciplaw/kipo-guides-mcp](https://glama.ai/mcp/servers/abciplaw/kipo-guides-mcp) — 도구 목록·품질 점수(Grade A) 확인 및 MCP Inspector 참고 페이지
 
@@ -13,7 +13,7 @@
 
 실무에서 AI 에이전트에게 *"상표 우선심사 시 같은 유사군코드 지정상품 사용증빙 기준"*, *"특허 진보성 결합 동기 판단"*, *"2026년 로카르노 15판 디자인 정식 물품명칭"* 등을 물으면, 일반 웹검색에 의존한 에이전트는 **오래된 사설 블로그 글이나 불확실한 기억**을 출처로 삼아 잘못된 실무 안내를 하는 경우가 잦습니다.
 
-**`abciplaw/kipo-guides-mcp`**는 지식재산처·특허심판원이 대국민 공개한 **5개 IP 영역 45종 공식 원전(PDF · HWPX · OLE HWP · DOCX)**을 사용자 PC에서 직접 수집·구조화하여, Claude Code · Codex · Cursor · Antigravity · Claude Desktop 등 모든 MCP 호환 에이전트가 **정확한 문서명·판수·조항·기준쪽·PDF 페이지 출처**와 함께 1차 원문을 즉시 조회할 수 있게 해줍니다.
+**`abciplaw/kipo-guides-mcp`**는 지식재산처·특허심판원이 대국민 공개한 **5개 IP 영역 48종 공식 원전(PDF · HWPX · OLE HWP · DOCX, 2027.1.1 시행 개정 고시·예규 포함)**을 사용자 PC에서 직접 수집·구조화하여, Claude Code · Codex · Cursor · Antigravity · Claude Desktop 등 모든 MCP 호환 에이전트가 **정확한 문서명·판수·조항·기준쪽·PDF 페이지 출처**와 함께 1차 원문을 즉시 조회할 수 있게 해줍니다.
 
 ---
 
@@ -21,23 +21,25 @@
 
 > **본 공개 저장소에는 지식재산처 공식 문서 원문이나 추출 텍스트(`raw_sources/`, `data_guides/`)가 1바이트도 포함되어 있지 않습니다.**
 
-지식재산처가 발간한 45종 원전을 전수 점검한 결과, 고시·훈령·공고문(저작권법 제7조 제2호)과 달리 **심판편람·디자인 심사기준·등록업무 편람·출원방식심사기준 등 간행물 14종**의 판권면에는 **공공누리 제3유형(변경금지)** 또는 **제4유형(상업적 이용금지 + 변경금지)** 및 무단복제·전재 금지 문구가 명시되어 있습니다.
+지식재산처가 발간한 공식 원전을 전수 점검한 결과, 고시·훈령·공고문(저작권법 제7조 제2호)과 달리 **심판편람·디자인 심사기준·등록업무 편람·출원방식심사기준 등 간행물 14종**의 판권면에는 **공공누리 제3유형(변경금지)** 또는 **제4유형(상업적 이용금지 + 변경금지)** 및 무단복제·전재 금지 문구가 명시되어 있습니다.
 
 따라서 본 프로젝트는 공공저작물 이용조건과 저작권법을 철저히 준수하기 위해 **다운로더·파서·검색 엔진·MCP 서버 소프트웨어만 오픈소스(Apache-2.0)로 공개**하며, `.gitignore`와 CI 테스트로 `raw_sources/`와 `data_guides/` 혼입을 차단합니다. 사용자는 본인 PC에서 지식재산처(MOIP) 공식 사이트(`www.moip.go.kr`, 구 `www.kipo.go.kr`)로부터 직접 파일을 내려받아 로컬 색인을 생성해 참고 용도로 활용하며, 생성된 `data_guides/`를 외부에 재배포해서는 안 됩니다.
 
 ---
 
-## 지원 공식 원전 (5대 IP 영역 · 총 45종)
+## 지원 공식 원전 (5대 IP 영역 · 총 48종)
 
 | 영역 (`domain`) | 종수 | 주요 수록 원전 | 자동 수집 |
 |---|---:|---|---|
 | **특허·실용신안 (`patent`)** | **18종** | 특허·실용신안 심사기준, 기술분야별 심사실무가이드(AI~반도체 12부), 심사사무취급규정(훈령 제54호), 우선심사 고시(제2026-20호)·가이드·녹색기술·특구·첨단기술 공고 7종, 보정안 리뷰, IP5 AI 가이드, PCT 가이드·ISA/IPEA 가이드라인 | 18종 자동 |
-| **디자인 (`design`)** | **10종** | 디자인 심사기준, 국내·국제 디자인 심사사무취급규정(훈령 제42·43호), 디자인 우선심사 고시, **2026 물품류별 물품목록(로카르노 15판 Exact-Match DB)**, 도면작성 가이드북, 신속심사 안내, 헤이그협정·방식심사규정·사용자 가이드 | 10종 자동 |
-| **상표 (`trademark`)** | **10종** | 상표심사기준, 국내·국제 상표 심사사무취급규정(훈령 제39·40호), **유사상품 심사기준(니스 13판 예규 제6호)**, 마드리드 사무취급규정·길라잡이(설명/서식)·분류 심사지침서 + *(선택 로컬 배치 2종: 상표 우선심사 고시 제2025-4호, 서비스업 유사군코드 해설서)* | 8종 자동 + 2종 선택 |
+| **디자인 (`design`)** | **11종** | 디자인 심사기준, 국내·국제 디자인 심사사무취급규정(훈령 제42·43호), 디자인 우선심사 고시, **디자인 물품류별 물품목록 (공식 클린 PDF 자동 판본 탐지 + 2027.1.1 시행 고시 제2026-23호 로카르노 제16판 조문별 제·개정이유서)**, 도면작성 가이드북, 신속심사 안내, 헤이그협정·방식심사규정·사용자 가이드 | 11종 자동 |
+| **상표 (`trademark`)** | **12종** | 상표심사기준, 국내·국제 상표 심사사무취급규정(훈령 제39·40호), **유사상품 심사기준 (니스 13판 책자 PDF 자동 판본 탐지 + 2027.1.1 시행 예규 제9호 총칙 전문 `.hwpx`)**, **2027.1.1 시행 상품의 명칭과 류 구분에 관한 고시 (고시 제2026-27호 전문 `.hwpx`)**, 마드리드 사무취급규정·길라잡이(설명/서식)·분류 심사지침서 + *(선택 로컬 배치 2종: 상표 우선심사 고시 제2025-4호, 서비스업 유사군코드 해설서)* | 10종 자동 + 2종 선택 |
 | **공통 절차·등록 (`common`)** | **6종** | 일괄심사 고시(제2026-15호), 출원방식심사기준, 등록업무 편람, 등록사무취급규정(훈령 제2호), 등록실무지침, 권리회복 심사 가이드라인 | 6종 자동 |
 | **심판 (`trial`)** | **1종** | 특허심판원 심판편람 제14판 | 1종 자동 |
 
-> **선택 로컬 배치 2종 안내**: `상표등록출원의 우선심사신청에 관한 고시(제2025-4호)`(국가법령정보센터 `law.go.kr`)와 `서비스업 유사군코드 해설서`(지식재산처 상표분류 안내)는 고정 첨부 URL이 별도 제공되지 않아, `~/Downloads/` 또는 `raw_sources/trademark/`에 해당 공식 PDF를 두면 자동 인식되며, 없더라도 나머지 **43종이 오류 없이 정상 다운로드·빌드**됩니다.
+> **선택 로컬 배치 2종 및 2027.1.1 판본 자동 탐지 안내**:
+> - `상표등록출원의 우선심사신청에 관한 고시(제2025-4호)`(국가법령정보센터 `law.go.kr`)와 `서비스업 유사군코드 해설서`(지식재산처 상표분류 안내)는 고정 첨부 URL이 별도 제공되지 않아, `~/Downloads/` 또는 `raw_sources/trademark/`에 해당 공식 PDF를 두면 자동 인식되며, 없더라도 나머지 **46종이 오류 없이 정상 다운로드·빌드**됩니다.
+> - `kipo_guides.py download`는 지식재산처(`www.moip.go.kr`) 간행물·심사기준 페이지의 최신 판본을 실행 시 동적으로 확인합니다. 2027.1.1 시행 개정 원전 중 클린 원문이 게시된 `예규 제9호(유사상품 심사기준 총칙)`, `고시 제2026-27호(상품의 명칭과 류 구분에 관한 고시)`, `고시 제2026-23호(물품류별 물품목록 로카르노 제16판 제·개정이유서)`는 즉시 수집·색인되며, 추후 간행물 페이지(`SCD0201119`)에 2027 클린 책자 PDF가 게시되면 코드 수정 없이 최신판으로 자동 전환됩니다.
 
 ---
 
@@ -138,7 +140,7 @@ python -B -m unittest discover -s tests -v
 | 저장소 / 서비스 | 대상 | 핵심 기능 |
 |---|---|---|
 | **[abciplaw/startup-ip-skills](https://github.com/abciplaw/startup-ip-skills)** | 스타트업·개발팀 | 실행 코드 0줄·네트워크 0 보안 보증 특허 포트폴리오 발굴 + 선행상표 검색(키프리스 검색식) 스킬 |
-| **[abciplaw/kipo-guides-mcp](https://github.com/abciplaw/kipo-guides-mcp)** *(현재 저장소)* | 변리사·IP팀·개발자 | 지식재산처·특허심판원 5대 영역 45종 공식 심사기준·로카르노·니스 로컬 MCP 서버 & CLI |
+| **[abciplaw/kipo-guides-mcp](https://github.com/abciplaw/kipo-guides-mcp)** *(현재 저장소)* | 변리사·IP팀·개발자 | 지식재산처·특허심판원 5대 영역 48종 공식 심사기준·2027.1.1 개정 고시/예규·로카르노·니스 로컬 MCP 서버 & CLI |
 | **[abciplaw/korean-ip-skills](https://github.com/abciplaw/korean-ip-skills)** | IP 실무자·연구자 | 근거 검증(`source-verification`)·수정 범위 통제(`change-control`) 등 한국 IP 실무 워크플로 |
 | **[abcip.co.kr AI 커넥터 (원격 MCP)](https://abcip.co.kr/ai-connector?utm_source=github&utm_medium=readme&utm_campaign=kipo_guides_mcp)** | Claude·ChatGPT·Codex 사용자 | 설치 없이 `https://abcip.co.kr/mcp` 연결로 사무소 정보·비용 원칙 확인 및 변리사 상담 접수 |
 
@@ -152,7 +154,7 @@ python -B -m unittest discover -s tests -v
 
 ## English
 
-**KIPO Guides MCP** (`abciplaw/kipo-guides-mcp`) is an open-source local builder, CLI, and zero-dependency stdio MCP server for **45 official Korean intellectual property examination guidelines, notices, directives, and manuals** published by **MOIP (Ministry of Intellectual Property, formerly KIPO)** and IPTAB across five domains: Patent/Utility Model (18), Design including Locarno 15th edition articles (10), Trademark including NICE 13th edition similar-group guidelines (10), Common Procedure & Registration (6), and IPTAB Trial Manual (1).
+**KIPO Guides MCP** (`abciplaw/kipo-guides-mcp`) is an open-source local builder, CLI, and zero-dependency stdio MCP server for **48 official Korean intellectual property examination guidelines, notices, directives, and manuals** (including 2027.1.1-effective MOIP revisions) published by **MOIP (Ministry of Intellectual Property, formerly KIPO)** and IPTAB across five domains: Patent/Utility Model (18), Design including Locarno 15th/16th notices (11), Trademark including NICE 13th similar-group guidelines & 2027.1.1 Rule No. 9 / Notice 2026-27 (12), Common Procedure & Registration (6), and IPTAB Trial Manual (1).
 
 - **MOIP / KIPO Naming Note**: Korea's patent office transitioned from KIPO to **MOIP (Ministry of Intellectual Property, `www.moip.go.kr`)** in October 2025. The repository keeps `kipo-guides-mcp` for search continuity while indexing the latest MOIP/IPTAB regulations.
 - **KOGL & Copyright Compliance**: No official MOIP/KIPO documents or extracted databases are redistributed in this repository. Users download official files directly from `www.moip.go.kr` (formerly `www.kipo.go.kr`) and build their local index (`data_guides/`).

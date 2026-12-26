@@ -536,18 +536,21 @@ def parse_design_articles_doc(
                         classes_meta[cur_cls]["subgroups"][cur_group]["article_count"] += 1
                 i += 1
 
-        # Save specialized Design Articles DB
-        _write_json(
-            design_articles_dir / "articles_2026.json",
-            {
-                "document": spec["title"],
-                "edition": spec["edition"],
-                "class_count": len(classes_meta),
-                "article_count": len(articles),
-                "classes": classes_meta,
-                "articles": articles,
-            },
-        )
+        # Save specialized Design Articles DB (both edition-agnostic latest and legacy alias)
+        doc_id_key = spec.get("doc_id", "design_articles_2026")
+        title_label = spec.get("title", "디자인 물품류별 물품목록")
+        edition_label = spec.get("edition", "")
+        db_payload = {
+            "doc_id": doc_id_key,
+            "document": title_label,
+            "edition": edition_label,
+            "class_count": len(classes_meta),
+            "article_count": len(articles),
+            "classes": classes_meta,
+            "articles": articles,
+        }
+        _write_json(design_articles_dir / "articles_latest.json", db_payload)
+        _write_json(design_articles_dir / "articles_2026.json", db_payload)
 
         # Build per-class sections & search chunks
         by_cls: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -559,13 +562,13 @@ def parse_design_articles_doc(
         if general_pages:
             gen_txt = "\n\n".join(f"[PDF p.{p['pdf_page']}]\n{p['text']}" for p in general_pages)
             ps_g, pe_g = general_pages[0]["pdf_page"], general_pages[-1]["pdf_page"]
-            cit_g = f"디자인 물품류별 물품목록(2026년, 고시 제2025-8호) 총칙 및 목차, PDF p.{ps_g}~{pe_g}"
+            cit_g = f"{title_label}({edition_label}) 총칙 및 목차, PDF p.{ps_g}~{pe_g}"
             _write_json(
                 sec_dir / "GENERAL.json",
                 {
-                    "doc_id": "design_articles_2026",
+                    "doc_id": doc_id_key,
                     "section_id": "GENERAL",
-                    "title": "고시 제2025-8호 총칙 및 목차",
+                    "title": "고시 총칙 및 목차",
                     "hierarchy": "총칙 및 목차",
                     "pdf_page_start": ps_g,
                     "pdf_page_end": pe_g,
@@ -577,7 +580,7 @@ def parse_design_articles_doc(
             toc_entries.append(
                 {
                     "section_id": "GENERAL",
-                    "title": "고시 제2025-8호 총칙 및 목차",
+                    "title": "고시 총칙 및 목차",
                     "hierarchy": "총칙 및 목차",
                     "pdf_page_start": ps_g,
                     "pdf_page_end": pe_g,
@@ -585,10 +588,10 @@ def parse_design_articles_doc(
             )
             chunks.append(
                 {
-                    "doc_id": "design_articles_2026",
+                    "doc_id": doc_id_key,
                     "domain": "design",
                     "section_id": "GENERAL",
-                    "title": "디자인 물품류별 물품목록 고시 제2025-8호 총칙",
+                    "title": f"{title_label} 총칙",
                     "hierarchy": "총칙 및 목차",
                     "citation": cit_g,
                     "pdf_pages": [p["pdf_page"] for p in general_pages],
@@ -601,7 +604,7 @@ def parse_design_articles_doc(
             p_start = cm["pdf_pages"][0] if cm["pdf_pages"] else 1
             p_end = cm["pdf_pages"][-1] if cm["pdf_pages"] else p_start
             sid = f"C{cno}"
-            cit = f"디자인 물품류별 물품목록(2026년, 로카르노 제15판) 제{int(cno)}류({cm['class_name']}), PDF p.{p_start}~{p_end}"
+            cit = f"{title_label}({edition_label}) 제{int(cno)}류({cm['class_name']}), PDF p.{p_start}~{p_end}"
 
             lines_out = [f"[제{int(cno)}류 {cm['class_name']}]"]
             for note in cm["notes"]:
@@ -616,7 +619,7 @@ def parse_design_articles_doc(
             _write_json(
                 sec_dir / f"{sid}.json",
                 {
-                    "doc_id": "design_articles_2026",
+                    "doc_id": doc_id_key,
                     "section_id": sid,
                     "title": f"제{int(cno)}류 {cm['class_name']}",
                     "hierarchy": f"제{int(cno)}류 {cm['class_name']}",
@@ -638,7 +641,7 @@ def parse_design_articles_doc(
             )
             chunks.append(
                 {
-                    "doc_id": "design_articles_2026",
+                    "doc_id": doc_id_key,
                     "domain": "design",
                     "section_id": sid,
                     "title": f"디자인 물품목록 제{int(cno)}류 {cm['class_name']}",
@@ -652,11 +655,11 @@ def parse_design_articles_doc(
         if set_articles_pages:
             ap_txt = "\n\n".join(f"[PDF p.{p['pdf_page']}]\n{p['text']}" for p in set_articles_pages)
             p_s, p_e = set_articles_pages[0]["pdf_page"], set_articles_pages[-1]["pdf_page"]
-            cit = f"디자인 물품류별 물품목록(2026년) 부록 한 벌 물품의 구분, PDF p.{p_s}~{p_e}"
+            cit = f"{title_label} 부록 한 벌 물품의 구분, PDF p.{p_s}~{p_e}"
             _write_json(
                 sec_dir / "APPENDIX_SETS.json",
                 {
-                    "doc_id": "design_articles_2026",
+                    "doc_id": doc_id_key,
                     "section_id": "APPENDIX_SETS",
                     "title": "부록: 한 벌 물품의 구분",
                     "hierarchy": "부록 > 한 벌 물품의 구분",
@@ -677,7 +680,7 @@ def parse_design_articles_doc(
             )
             chunks.append(
                 {
-                    "doc_id": "design_articles_2026",
+                    "doc_id": doc_id_key,
                     "domain": "design",
                     "section_id": "APPENDIX_SETS",
                     "title": "디자인 물품목록 부록: 한 벌 물품의 구분",
@@ -689,10 +692,10 @@ def parse_design_articles_doc(
             )
 
         toc_data = {
-            "doc_id": "design_articles_2026",
+            "doc_id": doc_id_key,
             "domain": "design",
-            "title": spec["title"],
-            "edition": spec["edition"],
+            "title": title_label,
+            "edition": edition_label,
             "extraction_method": "pymupdf_design_articles_structured",
             "total_pages": len(doc),
             "section_count": len(toc_entries),
@@ -1579,7 +1582,8 @@ def build_all_documents(
             if doc_id in existing_summaries:
                 doc_summaries.append(existing_summaries[doc_id])
                 continue
-        src_path = PROJECT_ROOT / spec["raw_relpath"]
+        cand_in_raw = raw_dir / spec.get("raw_domain_relpath", f"{domain}/{Path(spec['raw_relpath']).name}")
+        src_path = cand_in_raw if cand_in_raw.exists() else (PROJECT_ROOT / spec["raw_relpath"])
         out_dir = docs_dir / doc_id
         # Clear stale sections before rebuilding this document so old section IDs cannot linger
         sec_clean_dir = out_dir / "sections"
@@ -1703,7 +1707,7 @@ def build_all_documents(
 
     # Human/agent readable catalog.md
     cat = [
-        "# 지식재산처(KIPO) 공식 규정·심사기준 통합 카탈로그",
+        "# 지식재산처(MOIP, 구 KIPO) 공식 규정·심사기준 통합 카탈로그",
         "",
         f"- **빌드 시각**: `{meta['built_at_kst']}`",
         f"- **총 수록 공식 문서**: `{meta['total_documents']}종` (특허·실용신안 / 디자인 / 상표 / 공통 절차·등록 / 심판)",

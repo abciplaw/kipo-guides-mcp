@@ -11,7 +11,7 @@ from .engine import VALID_DOMAINS, GuidesHubEngine, resolve_default_guides_dir
 
 SERVER_INFO = {
     "name": "kipo-guides-mcp",
-    "version": "1.0.0",
+    "version": "1.1.0",
 }
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
@@ -20,9 +20,9 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "kipo_ip_list_docs",
         "description": (
-            "List all indexed official KIPO IP primary regulations, examination guidelines, notices, "
-            "and manuals across 5 domains (patent, design, trademark, common, trial) with editions, "
-            "source URLs, extraction methods, and counts."
+            "List all indexed official MOIP (formerly KIPO) & IPTAB IP primary regulations, examination guidelines, "
+            "notices (including 2027.1.1 effective revisions), and manuals across 5 domains (patent, design, "
+            "trademark, common, trial) with editions, source URLs, extraction methods, and counts."
         ),
         "inputSchema": {
             "type": "object",
@@ -104,8 +104,9 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "kipo_ip_design_articles",
         "description": (
-            "Search and exact-match validate official 2026 KIPO Design Article Names (디자인 물품류별 물품목록, "
-            "로카르노 제15판) with class_no, subgroup, Korean/English names, and PDF page."
+            "Search and exact-match validate official MOIP (formerly KIPO) Design Article Names "
+            "(디자인 물품류별 물품목록) with class_no, subgroup, Korean/English names, PDF page, and "
+            "2027.1.1 Locarno 16th revision notice when applicable."
         ),
         "inputSchema": {
             "type": "object",

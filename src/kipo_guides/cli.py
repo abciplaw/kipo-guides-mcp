@@ -39,9 +39,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = p.add_subparsers(dest="command", required=True)
 
-    p_dl = sub.add_parser("download", help="Download all official KIPO PDFs/HWPXs into raw_sources/")
+    p_dl = sub.add_parser("download", help="Download official MOIP (formerly KIPO) PDFs/HWPXs into raw_sources/")
     p_dl.add_argument("--raw-dir", type=Path, default=DEFAULT_RAW_DIR)
     p_dl.add_argument("--guides-dir", type=Path, default=None)
+    p_dl.add_argument("--doc", help="Optional comma-separated doc_ids to download incrementally")
+    p_dl.add_argument("--no-resolve-latest", action="store_true", help="Disable live MOIP page edition discovery")
     p_dl.add_argument("--force", action="store_true")
 
     p_b = sub.add_parser("build", help="Parse all raw_sources/ files into structured data_guides/")
@@ -76,7 +78,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sec.add_argument("--guides-dir", type=Path, default=None)
     p_sec.add_argument("--json", action="store_true", dest="as_json")
 
-    p_da = sub.add_parser("design-articles", help="Search 2026 KIPO Design Articles List (로카르노 15판)")
+    p_da = sub.add_parser("design-articles", help="Search MOIP Design Articles List (디자인 물품류별 물품목록)")
     p_da.add_argument("query")
     p_da.add_argument("--class-no", default=None)
     p_da.add_argument("--limit", type=int, default=25)
@@ -107,7 +109,13 @@ def main(argv: list[str] | None = None) -> int:
     guides_dir = args.guides_dir if args.guides_dir is not None else resolve_default_guides_dir()
 
     if args.command == "download":
-        res = collect_all_sources(raw_dir=args.raw_dir, guides_dir=guides_dir, force=args.force)
+        res = collect_all_sources(
+            raw_dir=args.raw_dir,
+            guides_dir=guides_dir,
+            force=args.force,
+            only_doc_ids=_csv(args.doc),
+            resolve_latest=not args.no_resolve_latest,
+        )
         _print_json({k: res[k] for k in ("total_sources", "total_errors", "total_raw_size_mb", "by_domain")})
         return 0 if res["total_errors"] == 0 else 2
 

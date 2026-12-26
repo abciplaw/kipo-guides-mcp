@@ -174,8 +174,17 @@ class GuidesHubEngine:
     def _load_design_articles(self) -> dict[str, Any]:
         with self._lock:
             if self._design_articles is None:
-                self._design_articles = self._read_json("design_articles/articles_2026.json")
+                latest_path = self.guides_dir / "design_articles" / "articles_latest.json"
+                rel = "design_articles/articles_latest.json" if latest_path.exists() else "design_articles/articles_2026.json"
+                self._design_articles = self._read_json(rel)
             return self._design_articles
+
+    def _indexed_doc_ids(self) -> set[str]:
+        try:
+            meta = self._load_meta()
+            return {str(d.get("doc_id", "")) for d in meta.get("documents", [])}
+        except Exception:
+            return set()
 
     def _load_tm_special(self) -> None:
         with self._lock:
@@ -484,7 +493,7 @@ class GuidesHubEngine:
 
         scored.sort(key=lambda x: (-x[0], len(x[1]["ko_name"]), x[1]["class_no"]))
         top = [x[1] for x in scored[: max(1, min(limit, 100))]]
-        return {
+        out: dict[str, Any] = {
             "document": data["document"],
             "edition": data["edition"],
             "query": query,
@@ -495,6 +504,13 @@ class GuidesHubEngine:
             "count": len(top),
             "results": top,
         }
+        if "2026" in str(data.get("edition", "")) and "design_articles_2027_reason" in self._indexed_doc_ids():
+            out["revision_notice"] = (
+                "2027.1.1 시행 지식재산처고시 제2026-23호(로카르노 제16판) 개정이 공고되었습니다. "
+                "개정 취지는 doc_id='design_articles_2027_reason'으로 조회할 수 있으며, "
+                "간행물 클린 PDF가 게시되면 `kipo_guides.py download`가 최신판으로 자동 갱신합니다."
+            )
+        return out
 
     def get_tm_group_guide(
         self,
@@ -517,7 +533,8 @@ class GuidesHubEngine:
         if cross:
             cl_s = ", ".join(f"{int(c)}류" for c in cross.get("classes", []))
             fp = cross["entries"][0]["pdf_page"] if cross.get("entries") else ""
-            citations.append(f"유사상품 심사기준(니스 제13판, 예규 제6호) 별표 1 {sg} ({cl_s}), PDF p.{fp}")
+            ed_label = (self._tm_cross or {}).get("edition") or "니스 제13판, 예규 제6호"
+            citations.append(f"유사상품 심사기준({ed_label}) 별표 1 {sg} ({cl_s}), PDF p.{fp}")
         for blk in crit_list:
             item = dict(blk)
             if include_examples:
@@ -541,7 +558,7 @@ class GuidesHubEngine:
             if svc_out.get("citation"):
                 citations.append(svc_out["citation"])
 
-        return {
+        res_payload: dict[str, Any] = {
             "found": bool(cross or crit_out or svc_out),
             "similar_group": sg,
             "class_no": cno,
@@ -550,6 +567,12 @@ class GuidesHubEngine:
             "service_guide": svc_out,
             "citations": citations,
         }
+        if "tm_similar_criteria_2027_rules" in self._indexed_doc_ids():
+            res_payload["latest_rules_notice"] = (
+                "2027.1.1 시행 개정 총칙(지식재산처 예규 제9호, 2026.12.24. 일부개정)은 "
+                "doc_id='tm_similar_criteria_2027_rules'로 원문 조회할 수 있습니다."
+            )
+        return res_payload
 
     def get_tm_class_notes(self, class_no: str) -> dict[str, Any]:
         self._load_tm_special()
