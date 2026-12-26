@@ -1,11 +1,11 @@
 # KIPO Guides MCP (`kipo-guides-mcp`)
 
-[![KIPO Guides MCP server](https://glama.ai/mcp/servers/mks-joy/kipo-guides-mcp/badges/score.svg)](https://glama.ai/mcp/servers/mks-joy/kipo-guides-mcp)
+[![KIPO Guides MCP server](https://glama.ai/mcp/servers/abciplaw/kipo-guides-mcp/badges/score.svg)](https://glama.ai/mcp/servers/abciplaw/kipo-guides-mcp)
 
 > **AI 에이전트가 사설 블로그 대신 지식재산처(MOIP, 구 특허청 KIPO)·특허심판원 5대 영역 45종 공식 1차 원전을 직접 조회하는 오픈소스 로컬 MCP 서버**  
 > Open-source local builder, CLI, and zero-dependency stdio MCP server for 45 official Korean IP regulations by **MOIP (Ministry of Intellectual Property, formerly KIPO)** and IPTAB — built and released by **[ABC특허법률사무소 (ABC IP LAW)](https://abcip.co.kr/?utm_source=github&utm_medium=readme&utm_campaign=kipo_guides_mcp)**. [English](#english)
 
-> **Glama MCP Directory**: [glama.ai/mcp/servers/mks-joy/kipo-guides-mcp](https://glama.ai/mcp/servers/mks-joy/kipo-guides-mcp) — 도구 목록·품질 점수 확인 및 MCP Inspector 참고 페이지 *(저장소는 `abciplaw/kipo-guides-mcp`로 이전되었으며 기존 URL은 자동 리다이렉트됩니다)*
+> **Glama MCP Directory**: [glama.ai/mcp/servers/abciplaw/kipo-guides-mcp](https://glama.ai/mcp/servers/abciplaw/kipo-guides-mcp) — 도구 목록·품질 점수(Grade A) 확인 및 MCP Inspector 참고 페이지
 
 ---
 
