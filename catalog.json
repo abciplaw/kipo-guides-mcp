@@ -10,24 +10,24 @@
   },
   "package": {
     "name": "kipo-guides-mcp",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "license": "Apache-2.0",
     "runtime": "python>=3.10 (stdlib only)",
     "transport": "stdio",
-    "copyright_model": "code-only; official MOIP (formerly KIPO) documents downloaded and indexed locally by user"
+    "copyright_model": "code-only; official MOIP (formerly KIPO) and law.go.kr documents downloaded and indexed locally by user"
   },
   "domains": {
-    "patent": 18,
+    "patent": 20,
     "design": 11,
     "trademark": 12,
-    "common": 6,
+    "common": 9,
     "trial": 1,
-    "total_documents": 48
+    "total_documents": 53
   },
   "mcp_tools": [
     {
       "name": "kipo_ip_list_docs",
-      "description": "List 48 official MOIP (formerly KIPO) and IPTAB documents (including 2027.1.1 effective revisions) across 5 domains with editions and source URLs"
+      "description": "List 53 official MOIP (formerly KIPO), law.go.kr, and IPTAB documents (including Patent Fee Rules split by effective date, Patent Act Enforcement Rules/forms, and 2027.1.1 revisions) across 5 domains with editions and source URLs"
     },
     {
       "name": "kipo_ip_get_toc",

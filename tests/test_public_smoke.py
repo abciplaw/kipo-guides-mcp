@@ -19,8 +19,13 @@ SRC_DIR = PROJECT_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from kipo_guides.downloader import STATIC_SOURCES, parse_latest_content_edition  # noqa: E402
+from kipo_guides.downloader import (  # noqa: E402
+    STATIC_SOURCES,
+    _parse_law_go_kr_byl_items,
+    parse_latest_content_edition,
+)
 from kipo_guides.engine import GuidesHubEngine  # noqa: E402
+from kipo_guides.parsers import _extract_page_char_sorted, _split_statutory_articles  # noqa: E402
 
 
 def _write_json(path: Path, obj: object) -> None:
@@ -198,27 +203,120 @@ class TestPublicCodeOnlyRepo(unittest.TestCase):
             self.assertEqual(bad, [], f"KIPO data must never be tracked in public repo: {bad}")
 
     def test_source_catalog_integrity(self) -> None:
-        self.assertGreaterEqual(len(STATIC_SOURCES), 46)
-        doc_ids = {s.doc_id for s in STATIC_SOURCES}
-        for required_2027 in (
+        self.assertGreaterEqual(len(STATIC_SOURCES), 51)
+        by_id = {s.doc_id: s for s in STATIC_SOURCES}
+        for required_doc in (
             "tm_similar_criteria_2027_rules",
             "tm_goods_notice_2027",
             "design_articles_2027_reason",
+            "fee_rules_20261228",
+            "fee_rules_20270101",
+            "fee_rules_20270316",
+            "patent_rules",
+            "patent_forms",
         ):
-            self.assertIn(required_2027, doc_ids)
+            self.assertIn(required_doc, by_id)
+        for fee_id in ("fee_rules_20261228", "fee_rules_20270101", "fee_rules_20270316"):
+            self.assertNotIn("현행", by_id[fee_id].title)
+            self.assertNotIn("현행", by_id[fee_id].edition)
         domains = {s.domain for s in STATIC_SOURCES}
         for dom in ("patent", "design", "trademark", "common"):
             self.assertIn(dom, domains)
+        allowed_prefixes = ("https://www.moip.go.kr/", "https://www.law.go.kr/")
         for s in STATIC_SOURCES:
             self.assertTrue(
-                s.source_page_url.startswith("https://www.moip.go.kr/"),
+                s.source_page_url.startswith(allowed_prefixes),
                 f"Invalid source_page_url for {s.doc_id}: {s.source_page_url}",
             )
             if s.download_url is not None:
                 self.assertTrue(
-                    s.download_url.startswith("https://www.moip.go.kr/"),
+                    s.download_url.startswith(allowed_prefixes),
                     f"Invalid download_url for {s.doc_id}: {s.download_url}",
                 )
+
+    def test_law_go_kr_byl_html_parser_skips_future_preview(self) -> None:
+        sample_html = '''
+        <ul>
+          <li>
+            <a id="byl101"></a>
+            <span class="pcf_cover">[별표 5] 특허료, 등록료 및 수수료의 감경</span>
+            <a href="/LSW/flDownload.do?flSeq=101"><img alt="한글파일 다운로드"/></a>
+            <a href="/LSW/flDownload.do?flSeq=102"><img alt="PDF 다운로드"/></a>
+          </li>
+          <li>
+            <a id="byl102"></a>
+            <span class="pcf_cover on">[별표 5] 장래 시행 예정본</span>
+            <a href="/LSW/flDownload.do?flSeq=103"><img alt="한글파일 다운로드"/></a>
+          </li>
+          <li>
+            <a id="byl201"></a>
+            <span class="pcf_cover">[별지 제9호서식] 보정서</span>
+            <a href="/LSW/flDownload.do?flSeq=201"><img alt="한글파일 다운로드"/></a>
+          </li>
+        </ul>
+        '''
+        items = _parse_law_go_kr_byl_items(sample_html)
+        self.assertEqual([i["byl_seq"] for i in items], ["101", "201"])
+        self.assertEqual(items[0]["kind"], "table")
+        self.assertEqual(items[0]["hwp_url"], "https://www.law.go.kr/LSW/flDownload.do?flSeq=101")
+        self.assertEqual(items[0]["pdf_url"], "https://www.law.go.kr/LSW/flDownload.do?flSeq=102")
+        self.assertEqual(items[1]["kind"], "form")
+
+    def test_statutory_parser_law_prefixed_annex_and_form(self) -> None:
+        sample = (
+            "제1조(목적) 테스트 목적.\n"
+            "부칙 <총리령 제2182호, 2026. 12. 22.>\n"
+            "제1조(시행일) 2027년 1월 1일부터 시행한다.\n"
+            "■ 테스트 규칙 [별표 5] <개정 2026. 12. 22.>\n"
+            "수수료 감경 표\n"
+            "1. 개인 | 100분의 85\n"
+            "■ 테스트 규칙 [별지 제9호서식] <개정 2025. 10. 1.>\n"
+            "특허로(www.patent.go.kr)에서 온라인으로 제출 가능합니다.\n"
+            "보정서\n"
+            "※ 기재요령\n"
+        )
+        secs = _split_statutory_articles(sample)
+        by_id = {s["article_no"]: s for s in secs}
+        self.assertIn("부칙", by_id)
+        self.assertIn("별표5", by_id)
+        self.assertIn("별지제9호서식", by_id)
+        self.assertNotIn("별표 5", by_id["부칙"]["text"])
+        self.assertIn("수수료 감경 표", by_id["별표5"]["title"])
+        self.assertIn("보정서", by_id["별지제9호서식"]["title"])
+
+    def test_char_sorted_pdf_extractor_restores_detached_article_numbers(self) -> None:
+        # Simulate Microsoft: Print To PDF emitting Hangul glyphs before digits/parens on the same visual line
+        class _FakePage:
+            def get_text(self, mode: str = "text") -> object:
+                assert mode == "rawdict"
+                # Visual line y=100..110: "특허법 제79조(특허료)" emitted out of order in PDF stream
+                hangul_chars = [
+                    ("특", 10.0, 20.0), ("허", 20.0, 30.0), ("법", 30.0, 40.0),
+                    ("제", 44.0, 54.0), ("조", 68.0, 78.0),
+                    ("특", 83.0, 93.0), ("허", 93.0, 103.0), ("료", 103.0, 113.0),
+                ]
+                digit_punct_chars = [
+                    ("7", 54.0, 61.0), ("9", 61.0, 68.0),
+                    ("(", 78.0, 83.0), (")", 113.0, 118.0),
+                ]
+
+                def _to_chars(seq: list[tuple[str, float, float]]) -> list[dict[str, object]]:
+                    return [{"c": c, "bbox": (x0, 100.0, x1, 110.0)} for c, x0, x1 in seq]
+
+                return {
+                    "blocks": [
+                        {
+                            "type": 0,
+                            "lines": [
+                                {"dir": (1.0, 0.0), "spans": [{"size": 10.0, "chars": _to_chars(hangul_chars)}]},
+                                {"dir": (1.0, 0.0), "spans": [{"size": 10.0, "chars": _to_chars(digit_punct_chars)}]},
+                            ],
+                        }
+                    ]
+                }
+
+        reconstructed = _extract_page_char_sorted(_FakePage())
+        self.assertEqual(reconstructed, "특허법 제79조(특허료)")
 
     def test_dynamic_edition_parser_upgrades_to_newer_year(self) -> None:
         sample_pub_html = '''
@@ -337,6 +435,7 @@ class TestPublicCodeOnlyRepo(unittest.TestCase):
             lines = [ln for ln in proc.stdout.decode("utf-8").splitlines() if ln.strip()]
             self.assertEqual(len(lines), len(reqs))
             resps = [json.loads(ln) for ln in lines]
+            self.assertEqual(resps[0]["result"]["serverInfo"], {"name": "kipo-guides-mcp", "version": "1.2.0"})
             self.assertEqual(len(resps[1]["result"]["tools"]), 7)
             for r in resps[2:]:
                 self.assertFalse(r["result"]["isError"], f"MCP tool call failed: {r}")

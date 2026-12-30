@@ -10,13 +10,17 @@ and writes `data_guides/sources_manifest.json`.
 from __future__ import annotations
 
 import hashlib
+import html as html_lib
 import json
 import re
 import shutil
 import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -41,11 +45,16 @@ class SourceSpec:
     title: str
     edition: str
     filename: str
-    expected_format: str  # pdf | hwpx
+    expected_format: str  # pdf | hwpx | hwp | docx | zip
     source_page_url: str
     download_url: str | None = None
     local_downloads_name: str | None = None
     parser_hint: str = "auto"
+    # Optional law.go.kr statutory bundle parameters (본문 HWPX + 별표/별지서식 HWP)
+    law_lsi_seq: str | None = None
+    law_ef_yd: str | None = None
+    law_nw_jo_yn: str = "N"
+    law_parts: tuple[str, ...] = ()
 
 
 STATIC_SOURCES: list[SourceSpec] = [
@@ -537,6 +546,82 @@ STATIC_SOURCES: list[SourceSpec] = [
         source_page_url=f"{BASE_URL}/ko/kpoContentView.do?menuCd=SCD0201119",
         download_url=f"{BASE_URL}/ko/kpoContFileDown.do?seq=30&fileNum=20",
     ),
+    # --- F. National Law Information Center (law.go.kr) Primary Statutory Rules & Forms ---
+    SourceSpec(
+        doc_id="fee_rules_20261228",
+        domain="common",
+        title="특허료 등의 징수규칙 (2026.12.28. 시행)",
+        edition="총리령 제2182호 (2026.12.22. 일부개정, 2026.12.28. 시행)",
+        filename="특허료_등의_징수규칙_총리령제2182호_20261228시행.zip",
+        expected_format="zip",
+        source_page_url="https://www.law.go.kr/LSW/lsInfoP.do?lsiSeq=293007&ancYd=20261222&ancNo=02182&efYd=20261228&nwJoYnInfo=Y&efGubun=Y&chrClsCd=010202&ancYnChk=0",
+        download_url="https://www.law.go.kr/LSW/lsHwpxSave.do?trSeq=293007&efYd=20261228&ancYnChk=0",
+        parser_hint="hwpx_statutory",
+        law_lsi_seq="293007",
+        law_ef_yd="20261228",
+        law_nw_jo_yn="Y",
+        law_parts=("body", "tables", "forms"),
+    ),
+    SourceSpec(
+        doc_id="fee_rules_20270101",
+        domain="common",
+        title="특허료 등의 징수규칙 (2027.01.01. 시행)",
+        edition="총리령 제2182호 (2026.12.22. 일부개정, 2027.01.01. 시행)",
+        filename="특허료_등의_징수규칙_총리령제2182호_20270101시행.zip",
+        expected_format="zip",
+        source_page_url="https://www.law.go.kr/LSW/lsInfoP.do?lsiSeq=293007&ancYd=20261222&ancNo=02182&efYd=20270101&nwJoYnInfo=N&efGubun=Y&chrClsCd=010202&ancYnChk=0",
+        download_url="https://www.law.go.kr/LSW/lsHwpxSave.do?trSeq=293007&efYd=20270101&ancYnChk=0",
+        parser_hint="hwpx_statutory",
+        law_lsi_seq="293007",
+        law_ef_yd="20270101",
+        law_nw_jo_yn="N",
+        law_parts=("body", "tables", "forms"),
+    ),
+    SourceSpec(
+        doc_id="fee_rules_20270316",
+        domain="common",
+        title="특허료 등의 징수규칙 (2027.03.16. 시행)",
+        edition="총리령 제2182호 (2026.12.22. 일부개정, 2027.03.16. 시행)",
+        filename="특허료_등의_징수규칙_총리령제2182호_20270316시행.zip",
+        expected_format="zip",
+        source_page_url="https://www.law.go.kr/LSW/lsInfoP.do?lsiSeq=293007&ancYd=20261222&ancNo=02182&efYd=20270316&nwJoYnInfo=N&efGubun=Y&chrClsCd=010202&ancYnChk=0",
+        download_url="https://www.law.go.kr/LSW/lsHwpxSave.do?trSeq=293007&efYd=20270316&ancYnChk=0",
+        parser_hint="hwpx_statutory",
+        law_lsi_seq="293007",
+        law_ef_yd="20270316",
+        law_nw_jo_yn="N",
+        law_parts=("body", "tables", "forms"),
+    ),
+    SourceSpec(
+        doc_id="patent_rules",
+        domain="patent",
+        title="특허법 시행규칙 (2026.05.14. 시행)",
+        edition="총리령 제2115호 (2026.05.14. 일부개정, 2026.05.14. 시행)",
+        filename="특허법_시행규칙_총리령제2115호_20260514시행.zip",
+        expected_format="zip",
+        source_page_url="https://www.law.go.kr/LSW/lsInfoP.do?lsiSeq=286191&ancYd=20260514&ancNo=02115&efYd=20260514&nwJoYnInfo=Y&efGubun=Y&chrClsCd=010202&ancYnChk=0",
+        download_url="https://www.law.go.kr/LSW/lsHwpxSave.do?trSeq=286191&efYd=20260514&ancYnChk=0",
+        parser_hint="hwpx_statutory",
+        law_lsi_seq="286191",
+        law_ef_yd="20260514",
+        law_nw_jo_yn="Y",
+        law_parts=("body", "tables"),
+    ),
+    SourceSpec(
+        doc_id="patent_forms",
+        domain="patent",
+        title="특허법 시행규칙 별지 서식 (2026.05.14. 시행 기준)",
+        edition="총리령 제2115호 (2026.05.14. 일부개정, 2026.05.14. 시행 기준 · 별지 제1호~제61호서식)",
+        filename="특허법_시행규칙_별지서식_총리령제2115호_20260514시행.zip",
+        expected_format="zip",
+        source_page_url="https://www.law.go.kr/LSW/lsInfoP.do?lsiSeq=286191&ancYd=20260514&ancNo=02115&efYd=20260514&nwJoYnInfo=Y&efGubun=Y&chrClsCd=010202&ancYnChk=0",
+        download_url="https://www.law.go.kr/LSW/lsInfoR.do?lsiSeq=286191&efYd=20260514&ancYnChk=0",
+        parser_hint="hwp_statutory",
+        law_lsi_seq="286191",
+        law_ef_yd="20260514",
+        law_nw_jo_yn="Y",
+        law_parts=("forms",),
+    ),
 ]
 
 
@@ -575,12 +660,266 @@ def _http_fetch(
     }
     if referer:
         headers["Referer"] = referer
+    if data is not None:
+        headers["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8"
     req = urllib.request.Request(url, data=data, headers=headers)
     ctx = ssl.create_default_context()
     with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
         body = resp.read()
         resp_headers = {k.lower(): v for k, v in resp.headers.items()}
         return body, resp_headers
+
+
+def _origin_method_for_url(url: str) -> str:
+    host = urllib.parse.urlparse(url).netloc.lower()
+    if "law.go.kr" in host:
+        return "downloaded_law_go_kr"
+    return "downloaded_moip_go_kr"
+
+
+def _detect_magic_bytes(raw: bytes) -> str:
+    head = raw[:16]
+    if head.startswith(b"%PDF"):
+        return "pdf"
+    if head.startswith(b"PK\x03\x04"):
+        return "zip_or_hwpx"
+    if head.startswith(b"\xd0\xcf\x11\xe0"):
+        return "ole_hwp"
+    if b"<html" in head.lower() or b"<!doc" in head.lower():
+        return "html_error"
+    return "unknown"
+
+
+def _parse_law_go_kr_byl_items(ls_info_r_html: str) -> list[dict[str, Any]]:
+    """Parse active (effective-date-specific) annex/form entries from law.go.kr lsInfoR.do HTML.
+
+    Explicitly excludes `<span class="pcf_cover on">` entries, which are future-effective-date
+    previews shown alongside the active edition on law.go.kr.
+    """
+    items: list[dict[str, Any]] = []
+    for m in re.finditer(r"<li[^>]*>(.*?)</li>", ls_info_r_html, re.S):
+        blk = m.group(1)
+        m_byl = re.search(r'id=["\']byl(\d+)["\']', blk)
+        if not m_byl:
+            continue
+        byl_seq = m_byl.group(1)
+        m_cov = re.search(r'<span\s+class=["\']([^"\']*pcf_cover[^"\']*)["\']', blk)
+        cov_cls = m_cov.group(1).strip() if m_cov else ""
+        if "on" in cov_cls.split():
+            continue
+        m_span = re.search(r'<span\s+class=["\'][^"\']*pcf_cover[^"\']*["\'][^>]*>(.*?)</span>', blk, re.S)
+        span_txt = re.sub(r"<[^>]+>", " ", m_span.group(1)) if m_span else ""
+        title = html_lib.unescape(re.sub(r"\s+", " ", span_txt)).strip()
+        kind = "table" if "[별표" in title else ("form" if "[별지" in title else "other")
+
+        fls = re.findall(
+            r'href=["\']([^"\']*flDownload\.do\?[^"\']+)["\'][^>]*>\s*<img[^>]*alt=["\']([^"\']*)["\']',
+            blk,
+            re.S,
+        )
+        hwp_url: str | None = None
+        pdf_url: str | None = None
+        for href, alt in fls:
+            u = html_lib.unescape(href)
+            if not u.startswith("http"):
+                u = "https://www.law.go.kr" + (u if u.startswith("/") else "/" + u)
+            if "한글" in alt or "HWP" in alt.upper():
+                hwp_url = u
+            elif "PDF" in alt.upper():
+                pdf_url = u
+
+        inline_del = ""
+        if not hwp_url and not pdf_url:
+            m_sv = re.search(r'id=["\']svByl' + byl_seq + r'["\'][^>]*>(.*?)</div>', blk, re.S)
+            if m_sv:
+                inline_del = html_lib.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", m_sv.group(1)))).strip()
+            if not inline_del:
+                inline_del = title
+
+        items.append(
+            {
+                "byl_seq": byl_seq,
+                "title": title,
+                "kind": kind,
+                "hwp_url": hwp_url,
+                "pdf_url": pdf_url,
+                "inline_del": inline_del,
+            }
+        )
+    return items
+
+
+def _fetch_with_retry(
+    url: str,
+    referer: str,
+    data: bytes | None = None,
+    timeout: int = 120,
+    retries: int = 3,
+) -> tuple[bytes, dict[str, str]]:
+    last_exc: Exception | None = None
+    for attempt in range(retries):
+        try:
+            return _http_fetch(url, referer=referer, data=data, timeout=timeout)
+        except Exception as exc:
+            last_exc = exc
+            if attempt + 1 < retries:
+                time.sleep(1.0 * (attempt + 1))
+    assert last_exc is not None
+    raise last_exc
+
+
+def _download_law_go_kr_bundle(spec: SourceSpec, dest: Path) -> dict[str, Any]:
+    """Download official law.go.kr HWPX main text and/or HWP/PDF annexes & forms into a deterministic ZIP bundle."""
+    assert spec.law_lsi_seq and spec.law_ef_yd
+    lsi_seq = spec.law_lsi_seq
+    ef_yd = spec.law_ef_yd
+    nw_jo = spec.law_nw_jo_yn or "N"
+    parts = set(spec.law_parts or ("body", "tables", "forms"))
+    referer = spec.source_page_url or f"https://www.law.go.kr/LSW/lsInfoP.do?lsiSeq={lsi_seq}&efYd={ef_yd}&ancYnChk=0"
+
+    ls_info_url = (
+        f"https://www.law.go.kr/LSW/lsInfoR.do?lsiSeq={lsi_seq}&chrClsCd=010202"
+        f"&urlMode=lsInfoR&viewCls=lsInfoR&efYd={ef_yd}&ancYnChk=0"
+    )
+    info_bytes, _ = _fetch_with_retry(ls_info_url, referer=referer, timeout=90)
+    info_html = info_bytes.decode("utf-8", errors="replace")
+
+    m_law_nm = re.search(r"<h2[^>]*>(.*?)</h2>", info_html, re.S)
+    law_name = html_lib.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", m_law_nm.group(1)))).strip() if m_law_nm else spec.title.split("(")[0].strip()
+
+    members: list[dict[str, Any]] = []
+    file_payloads: dict[str, bytes] = {}
+
+    if "body" in parts:
+        save_url = (
+            f"https://www.law.go.kr/LSW/lsHwpxSave.do?trSeq={lsi_seq}"
+            f"&efDvPop=&nwJoYnInfo={nw_jo}&lastCheck=Y&efGubun=&ancYnChk=0"
+        )
+        form_data = urllib.parse.urlencode(
+            {
+                "lsiSeq": lsi_seq,
+                "chrClsCd": "010202",
+                "joAllCheck": "Y",
+                "efYd": ef_yd,
+                "efGubun": "Y",
+                "efDvPop": "",
+                "nwJoYnInfo": nw_jo,
+                "mokChaChk": "N",
+                "bylChaChk": "N",
+                "coverDpYn": "1",
+                "spaceCls": "2",
+            }
+        ).encode("utf-8")
+        body_bytes, _ = _fetch_with_retry(save_url, referer=referer, data=form_data, timeout=180)
+        magic = _detect_magic_bytes(body_bytes)
+        if magic != "zip_or_hwpx":
+            raise RuntimeError(f"law.go.kr HWPX save returned invalid magic '{magic}' for {spec.doc_id}")
+        arcname = "000_body.hwpx"
+        file_payloads[arcname] = body_bytes
+        members.append(
+            {
+                "arcname": arcname,
+                "kind": "body",
+                "title": law_name,
+                "download_url": save_url,
+                "magic": magic,
+                "size_bytes": len(body_bytes),
+                "sha256": hashlib.sha256(body_bytes).hexdigest(),
+            }
+        )
+
+    byl_items = _parse_law_go_kr_byl_items(info_html)
+    selected_byl: list[dict[str, Any]] = []
+    for it in byl_items:
+        if it["kind"] == "table" and "tables" in parts:
+            selected_byl.append(it)
+        elif it["kind"] == "form" and "forms" in parts:
+            selected_byl.append(it)
+
+    def _fetch_one_byl(idx_b: int, item: dict[str, Any]) -> tuple[int, dict[str, Any], bytes]:
+        dl_url = item["hwp_url"] or item["pdf_url"]
+        if not dl_url:
+            del_line = item["inline_del"] or item["title"]
+            if not del_line.startswith("■"):
+                del_line = f"■ {law_name} {del_line}"
+            raw_del = (del_line + "\n").encode("utf-8")
+            arc = f"{idx_b:03d}_{item['byl_seq']}.deleted.txt"
+            meta_entry = {
+                "arcname": arc,
+                "kind": item["kind"],
+                "byl_seq": item["byl_seq"],
+                "title": item["title"],
+                "download_url": None,
+                "magic": "deleted_notice",
+                "size_bytes": len(raw_del),
+                "sha256": hashlib.sha256(raw_del).hexdigest(),
+            }
+            return idx_b, meta_entry, raw_del
+
+        raw_b, _ = _fetch_with_retry(dl_url, referer=referer, timeout=120)
+        mg = _detect_magic_bytes(raw_b)
+        if mg not in ("ole_hwp", "zip_or_hwpx", "pdf") and item["pdf_url"] and dl_url != item["pdf_url"]:
+            dl_url = item["pdf_url"]
+            raw_b, _ = _fetch_with_retry(dl_url, referer=referer, timeout=120)
+            mg = _detect_magic_bytes(raw_b)
+        if mg not in ("ole_hwp", "zip_or_hwpx", "pdf"):
+            raise RuntimeError(
+                f"law.go.kr flDownload returned invalid magic '{mg}' for {spec.doc_id} {item['title']} ({dl_url})"
+            )
+        ext = "hwp" if mg == "ole_hwp" else ("hwpx" if mg == "zip_or_hwpx" else "pdf")
+        arc = f"{idx_b:03d}_{item['byl_seq']}.{ext}"
+        meta_entry = {
+            "arcname": arc,
+            "kind": item["kind"],
+            "byl_seq": item["byl_seq"],
+            "title": item["title"],
+            "download_url": dl_url,
+            "magic": mg,
+            "size_bytes": len(raw_b),
+            "sha256": hashlib.sha256(raw_b).hexdigest(),
+        }
+        return idx_b, meta_entry, raw_b
+
+    fetched_byl: list[tuple[int, dict[str, Any], bytes]] = []
+    if selected_byl:
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futs = [pool.submit(_fetch_one_byl, idx_b, it) for idx_b, it in enumerate(selected_byl, 1)]
+            for fut in as_completed(futs):
+                fetched_byl.append(fut.result())
+        fetched_byl.sort(key=lambda x: x[0])
+        for _, m_ent, raw_b in fetched_byl:
+            members.append(m_ent)
+            file_payloads[m_ent["arcname"]] = raw_b
+
+    bundle_meta = {
+        "bundle_format": "law_go_kr_statutory_bundle_v1",
+        "doc_id": spec.doc_id,
+        "law_name": law_name,
+        "lsi_seq": lsi_seq,
+        "ef_yd": ef_yd,
+        "source_page_url": referer,
+        "ls_info_r_url": ls_info_url,
+        "parts": sorted(parts),
+        "member_count": len(members),
+        "members": members,
+    }
+    meta_bytes = json.dumps(bundle_meta, ensure_ascii=False, indent=2).encode("utf-8")
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    fixed_dt = (2026, 12, 29, 0, 0, 0)
+    with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zi_meta = zipfile.ZipInfo("_law_bundle.json", date_time=fixed_dt)
+        zf.writestr(zi_meta, meta_bytes)
+        for m_ent in members:
+            arc = m_ent["arcname"]
+            zi = zipfile.ZipInfo(arc, date_time=fixed_dt)
+            zf.writestr(zi, file_payloads[arc])
+    tmp.replace(dest)
+    return {
+        "magic": "zip_or_hwpx",
+        "member_count": len(members),
+    }
 
 
 def _download_file(url: str, dest: Path, referer: str, expected_format: str) -> dict[str, Any]:
@@ -591,7 +930,7 @@ def _download_file(url: str, dest: Path, referer: str, expected_format: str) -> 
     magic = _detect_magic(tmp)
     ok = (
         (expected_format == "pdf" and magic == "pdf")
-        or (expected_format in ("hwpx", "docx") and magic == "zip_or_hwpx")
+        or (expected_format in ("hwpx", "docx", "zip") and magic == "zip_or_hwpx")
         or (expected_format == "hwp" and magic in ("ole_hwp", "zip_or_hwpx"))
     )
     if not ok:
@@ -888,6 +1227,9 @@ def collect_all_sources(
         try:
             if dest.exists() and not force and _detect_magic(dest) in ("pdf", "zip_or_hwpx", "ole_hwp"):
                 origin_method = "cached_local"
+            elif spec.law_lsi_seq:
+                dl_meta = _download_law_go_kr_bundle(spec, dest)
+                origin_method = "downloaded_law_go_kr"
             elif spec.local_downloads_name and (dl_dir / spec.local_downloads_name).exists():
                 src_local = dl_dir / spec.local_downloads_name
                 shutil.copy2(src_local, dest)
@@ -899,7 +1241,7 @@ def collect_all_sources(
                     referer=spec.source_page_url,
                     expected_format=spec.expected_format,
                 )
-                origin_method = "downloaded_moip_go_kr"
+                origin_method = _origin_method_for_url(spec.download_url)
             else:
                 try:
                     parent_disp = dest.parent.relative_to(PROJECT_ROOT).as_posix()
@@ -922,9 +1264,14 @@ def collect_all_sources(
                     page_count = len(d)
             elif magic == "zip_or_hwpx":
                 with zipfile.ZipFile(dest, "r") as zf:
-                    hwpx_sections = sum(
-                        1 for n in zf.namelist() if re.match(r"^Contents/section\d+\.xml$", n, re.I)
-                    )
+                    names = zf.namelist()
+                    if "_law_bundle.json" in names:
+                        bmeta = json.loads(zf.read("_law_bundle.json").decode("utf-8"))
+                        hwpx_sections = int(bmeta.get("member_count", len(names) - 1))
+                    else:
+                        hwpx_sections = sum(
+                            1 for n in names if re.match(r"^Contents/section\d+\.xml$", n, re.I)
+                        )
 
             domain_rel = dest.relative_to(raw_dir).as_posix()
             try:
@@ -961,6 +1308,19 @@ def collect_all_sources(
         except Exception as exc:
             errors.append({"doc_id": spec.doc_id, "domain": spec.domain, "error": str(exc)})
             print(f"[ERR] {spec.doc_id}: {exc}")
+
+    manifest_path = guides_dir / "sources_manifest.json"
+    if target_set is not None and manifest_path.exists():
+        old_m = json.loads(manifest_path.read_text(encoding="utf-8"))
+        by_id = {r["doc_id"]: r for r in old_m.get("sources", [])}
+        for r in records:
+            by_id[r["doc_id"]] = r
+        # Preserve original order and append newly added doc_ids
+        ordered_ids = [r["doc_id"] for r in old_m.get("sources", []) if r["doc_id"] in by_id]
+        for r in records:
+            if r["doc_id"] not in ordered_ids:
+                ordered_ids.append(r["doc_id"])
+        records = [by_id[did] for did in ordered_ids]
 
     manifest = {
         "generated_at_kst": datetime.now(KST).isoformat(timespec="seconds"),

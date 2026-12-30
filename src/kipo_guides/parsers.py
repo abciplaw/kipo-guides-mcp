@@ -13,9 +13,11 @@ Supports:
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import struct
+import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
@@ -203,6 +205,391 @@ def extract_ole_hwp_text(path: Path) -> str:
                     if line:
                         out.append(line)
     return _clean_ws("\n".join(out))
+
+
+def _decode_hwp5_para_text(payload: bytes) -> str:
+    j = 0
+    chars: list[str] = []
+    while j + 2 <= len(payload):
+        code = struct.unpack_from("<H", payload, j)[0]
+        if code in (1, 2, 3, 11, 12, 14, 15, 16, 17, 18, 21, 22, 23):
+            j += 16
+        elif code in (0, 4, 5, 6, 7, 8, 9, 10, 13, 19, 20, 24, 25, 26, 27, 28, 29, 30, 31):
+            if code in (10, 13):
+                chars.append("\n")
+            elif code == 9:
+                chars.append(" ")
+            j += 2
+        elif 0xD800 <= code <= 0xDFFF:
+            j += 2
+        else:
+            chars.append(chr(code))
+            j += 2
+    return re.sub(r"[ \t]+", " ", "".join(chars)).strip()
+
+
+def _format_hwp5_table(nrows: int, ncols: int, cells: list[dict[str, Any]]) -> list[str]:
+    """Render an HWP5 binary table with exact rowSpan/colSpan expansion.
+
+    Full-width banner/note rows are emitted as standalone lines; multi-column tables expand
+    merged cells and pair each value column with its full column header so reading any single
+    line tells you which subject has which rate/amount/value.
+    """
+    if nrows <= 0 or ncols <= 0 or not cells:
+        return []
+
+    grid: list[list[dict[str, Any] | None]] = [[None] * ncols for _ in range(nrows)]
+    for c in cells:
+        r0, c0, rs, cs = c["row"], c["col"], max(1, c["rspan"]), max(1, c["cspan"])
+        for rr in range(r0, min(nrows, r0 + rs)):
+            for cc in range(c0, min(ncols, c0 + cs)):
+                grid[rr][cc] = c
+
+    def _cell_text(c: dict[str, Any] | None) -> str:
+        if not c:
+            return ""
+        return " ".join(c["lines"]).strip()
+
+    def _is_full_width_row(r: int) -> bool:
+        c0 = grid[r][0]
+        if c0 is None:
+            return False
+        return all(grid[r][cc] is c0 for cc in range(ncols))
+
+    out: list[str] = []
+    emitted_full_cells: set[int] = set()
+    r = 0
+    while r < nrows:
+        if _is_full_width_row(r):
+            c0 = grid[r][0]
+            if c0 is not None and id(c0) not in emitted_full_cells:
+                emitted_full_cells.add(id(c0))
+                for ln in c0["lines"]:
+                    if ln.strip():
+                        out.append(ln.strip())
+            r += 1
+            continue
+
+        blk_start = r
+        while r < nrows and not _is_full_width_row(r):
+            r += 1
+        blk_end = r
+        blk_rows = list(range(blk_start, blk_end))
+
+        header_end = blk_start
+        if len(blk_rows) >= 2:
+            r0_cells = [grid[blk_start][cc] for cc in range(ncols) if grid[blk_start][cc] is not None]
+            r0_texts = [_cell_text(c) for c in r0_cells]
+            is_form_box = any(
+                k in t for t in r0_texts for k in ("【", "□", "서명", "귀하", "■", "[별표", "[별지", "특허로(")
+            )
+            # Only promote header rows when row 0 is concise labels and not a single-row key/value form pair
+            if not is_form_box and r0_texts and all(len(t) <= 60 for t in r0_texts if t):
+                r0_max_span = 1
+                for c in r0_cells:
+                    if c["row"] == blk_start and 1 < c["rspan"] <= 3:
+                        r0_max_span = max(r0_max_span, c["rspan"])
+                if blk_start + r0_max_span < blk_end:
+                    header_end = blk_start + r0_max_span
+
+        col_headers: list[str] = []
+        if header_end > blk_start:
+            for cc in range(ncols):
+                parts: list[str] = []
+                for hr in range(blk_start, header_end):
+                    t = _cell_text(grid[hr][cc])
+                    if t and (not parts or parts[-1] != t):
+                        parts.append(t)
+                col_headers.append(" > ".join(parts))
+            uniq_hdrs: list[str] = []
+            for h in col_headers:
+                if h and (not uniq_hdrs or uniq_hdrs[-1] != h):
+                    uniq_hdrs.append(h)
+            if uniq_hdrs:
+                out.append(" | ".join(uniq_hdrs))
+
+        subj_cols = 0
+        if col_headers:
+            first_h = col_headers[0]
+            if first_h:
+                while subj_cols < ncols and col_headers[subj_cols] == first_h:
+                    subj_cols += 1
+            if subj_cols == ncols:
+                subj_cols = 0
+
+        for dr in range(header_end, blk_end):
+            row_cells = [grid[dr][cc] for cc in range(ncols)]
+            if col_headers and 0 < subj_cols < ncols:
+                subj_parts: list[str] = []
+                for cc in range(subj_cols):
+                    t = _cell_text(row_cells[cc])
+                    if t and (not subj_parts or subj_parts[-1] != t):
+                        subj_parts.append(t)
+                subj_str = " > ".join(subj_parts)
+                val_parts: list[str] = []
+                seen_val_ids: set[int] = set()
+                for cc in range(subj_cols, ncols):
+                    c = row_cells[cc]
+                    val = _cell_text(c)
+                    ch = col_headers[cc]
+                    if c is not None and id(c) in seen_val_ids and cc > subj_cols and col_headers[cc] == col_headers[cc - 1]:
+                        continue
+                    if c is not None:
+                        seen_val_ids.add(id(c))
+                    if ch and val:
+                        val_parts.append(f"{ch}: {val}")
+                    elif val:
+                        val_parts.append(val)
+                parts = ([subj_str] if subj_str else []) + val_parts
+                if parts:
+                    out.append(" | ".join(parts))
+            else:
+                row_parts: list[str] = []
+                prev_id: int | None = None
+                for c in row_cells:
+                    if c is None or id(c) == prev_id:
+                        continue
+                    prev_id = id(c)
+                    t = _cell_text(c)
+                    if t:
+                        row_parts.append(t)
+                if row_parts:
+                    out.append(" | ".join(row_parts))
+
+    return out
+
+
+def extract_ole_hwp_structured(source: Path | bytes) -> str:
+    """Extract UTF-16LE paragraphs and span-expanded tables from an OLE HWP5 binary document."""
+    import olefile
+
+    out: list[str] = []
+    ole_arg: Any = io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else str(source)
+    with olefile.OleFileIO(ole_arg) as ole:
+        header = ole.openstream("FileHeader").read()
+        compressed = bool(header[36] & 1)
+        sec_names = sorted([e for e in ole.listdir() if e[0] == "BodyText"])
+        for sn in sec_names:
+            raw = ole.openstream(sn).read()
+            data = zlib.decompress(raw, -15) if compressed else raw
+            i = 0
+            records: list[tuple[int, int, bytes]] = []
+            while i + 4 <= len(data):
+                hdr = struct.unpack_from("<I", data, i)[0]
+                tag_id = hdr & 0x3FF
+                level = (hdr >> 10) & 0x3FF
+                size = (hdr >> 20) & 0xFFF
+                i += 4
+                if size == 0xFFF:
+                    size = struct.unpack_from("<I", data, i)[0]
+                    i += 4
+                payload = data[i : i + size]
+                i += size
+                records.append((tag_id, level, payload))
+
+            nrec = len(records)
+
+            def _consume_table_into(start_idx: int, dest_buf: list[str]) -> int:
+                _tid, tbl_lvl, pl = records[start_idx]
+                if len(pl) < 8:
+                    return start_idx + 1
+                _, nrows, ncols = struct.unpack_from("<IHH", pl, 0)
+                cells: list[dict[str, Any]] = []
+                cur_cell: dict[str, Any] | None = None
+                k = start_idx + 1
+                while k < nrec:
+                    ktid, klvl, kpl = records[k]
+                    if klvl < tbl_lvl:
+                        break
+                    if ktid == 72 and klvl == tbl_lvl and len(kpl) >= 16:
+                        col, row, cspan, rspan = struct.unpack_from("<HHHH", kpl, 8)
+                        cur_cell = {"col": col, "row": row, "cspan": cspan, "rspan": rspan, "lines": []}
+                        cells.append(cur_cell)
+                        k += 1
+                        continue
+                    if ktid == 77 and klvl > tbl_lvl:
+                        sub_buf: list[str] = []
+                        k = _consume_table_into(k, sub_buf)
+                        if cur_cell is not None:
+                            cur_cell["lines"].extend(sub_buf)
+                        continue
+                    if ktid == 67 and klvl > tbl_lvl and cur_cell is not None:
+                        txt = _decode_hwp5_para_text(kpl)
+                        if txt:
+                            cur_cell["lines"].append(txt)
+                    k += 1
+                dest_buf.extend(_format_hwp5_table(nrows, ncols, cells))
+                return k
+
+            idx = 0
+            while idx < nrec:
+                tid, _lvl, pl = records[idx]
+                if tid == 77:
+                    idx = _consume_table_into(idx, out)
+                    continue
+                if tid == 67:
+                    txt = _decode_hwp5_para_text(pl)
+                    if txt:
+                        out.append(txt)
+                idx += 1
+    return _clean_ws("\n".join(out))
+
+
+def _extract_hwpx_bytes(raw: bytes) -> str:
+    out_lines: list[str] = []
+    stop_in_p = {"p", "tbl", "subList", "drawText", "container", "rect", "ellipse", "polygon", "curve", "connectLine"}
+
+    def _walk_node(node: ET.Element) -> None:
+        tag = node.tag.split("}")[-1]
+        if tag == "tbl":
+            for tr in node:
+                if tr.tag.split("}")[-1] != "tr":
+                    continue
+                cell_texts: list[str] = []
+                for tc in tr:
+                    if tc.tag.split("}")[-1] != "tc":
+                        continue
+                    c_lines: list[str] = []
+                    for sub in tc.iter():
+                        if sub.tag.split("}")[-1] == "p":
+                            pt = _collect_direct_text(sub, stop_in_p)
+                            if pt:
+                                c_lines.append(pt)
+                    cell_val = " ".join(c_lines).strip()
+                    if cell_val:
+                        cell_texts.append(cell_val)
+                if cell_texts:
+                    out_lines.append(" | ".join(cell_texts))
+            return
+        if tag == "p":
+            txt = _collect_direct_text(node, stop_in_p)
+            if txt:
+                out_lines.append(txt)
+            for child in node:
+                ctag = child.tag.split("}")[-1]
+                if ctag in ("run", "r"):
+                    for gchild in child:
+                        if gchild.tag.split("}")[-1] in stop_in_p:
+                            _walk_node(gchild)
+                elif ctag in stop_in_p:
+                    _walk_node(child)
+            return
+        for child in node:
+            _walk_node(child)
+
+    with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
+        sec_names = sorted(n for n in zf.namelist() if re.match(r"^Contents/section\d+\.xml$", n, re.I))
+        for sn in sec_names:
+            root = ET.fromstring(zf.read(sn))
+            _walk_node(root)
+    return _clean_ws("\n".join(out_lines))
+
+
+def extract_law_bundle_text(path: Path, ocr_cache_dir: Path | None = None) -> tuple[str, str, dict[str, str]]:
+    """Extract unified text from a law.go.kr ZIP bundle (HWPX body + structured HWP/PDF annexes & forms).
+
+    Returns (full_text, extraction_method, official_titles_by_section_id).
+    """
+    import pymupdf
+
+    parts_out: list[str] = []
+    used_methods: list[str] = []
+    official_titles: dict[str, str] = {}
+    any_ocr = False
+
+    with zipfile.ZipFile(path, "r") as zf:
+        bmeta = json.loads(zf.read("_law_bundle.json").decode("utf-8"))
+        law_name = bmeta.get("law_name", "")
+        for mem in bmeta.get("members", []):
+            arc = mem["arcname"]
+            raw = zf.read(arc)
+            kind = mem.get("kind", "")
+            mg = mem.get("magic", "")
+            title = mem.get("title", "")
+
+            if kind in ("table", "form") and title:
+                m_t_ann = re.match(r"^\[별표(?:\s*(\d+[^\]]*))?\s*\]\s*(.*)$", title)
+                m_t_frm = re.match(r"^\[별지\s*제\s*(\d+[^\]]*)\]\s*(.*)$", title)
+                if m_t_ann:
+                    anum = (m_t_ann.group(1) or "").strip()
+                    sid_k = f"별표{re.sub(r'\s+', '', anum)}" if anum else "별표"
+                    nm = re.sub(r"<[^>]+>", "", m_t_ann.group(2)).strip()
+                    if nm:
+                        official_titles[sid_k] = nm
+                elif m_t_frm:
+                    fnum = re.sub(r"\s+", "", m_t_frm.group(1))
+                    sid_k = f"별지제{fnum}"
+                    nm = re.sub(r"<[^>]+>", "", m_t_frm.group(2)).strip()
+                    if nm:
+                        official_titles[sid_k] = nm
+
+            if mg == "deleted_notice":
+                txt = _clean_ws(raw.decode("utf-8", errors="replace"))
+            elif mg == "zip_or_hwpx":
+                txt = _extract_hwpx_bytes(raw)
+                if "hwpx_xml_native" not in used_methods:
+                    used_methods.append("hwpx_xml_native")
+            elif mg == "ole_hwp":
+                txt = extract_ole_hwp_structured(raw)
+                if "hwp5_ole_structured" not in used_methods:
+                    used_methods.append("hwp5_ole_structured")
+            elif mg == "pdf":
+                with pymupdf.open(stream=raw, filetype="pdf") as d:
+                    p_texts = [_clean_ws(pg.get_text("text")) for pg in d]
+                joined = "\n".join(p for p in p_texts if p)
+                if not assess_text_quality(joined)["clean"] and ocr_cache_dir is not None:
+                    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
+                        tf.write(raw)
+                        tmp_pdf = Path(tf.name)
+                    try:
+                        ocr_ps = ocr_pdf_with_cache(
+                            pdf_path=tmp_pdf,
+                            doc_id=f"{bmeta.get('doc_id', 'law')}_{mem.get('byl_seq', arc)}",
+                            cache_dir=ocr_cache_dir,
+                            dpi=175,
+                            workers=4,
+                            sha256=mem.get("sha256", ""),
+                        )
+                        txt = _clean_ws("\n".join(p.get("text", "") for p in ocr_ps))
+                        any_ocr = True
+                    finally:
+                        tmp_pdf.unlink(missing_ok=True)
+                else:
+                    txt = _clean_ws(joined)
+                if "pymupdf_native" not in used_methods:
+                    used_methods.append("pymupdf_native")
+            else:
+                txt = ""
+
+            if not txt:
+                continue
+
+            if kind in ("table", "form"):
+                # Ensure canonical law-prefixed header at top if the official form omits it (e.g. English PCT forms)
+                head_lines = [ln.strip() for ln in txt.splitlines()[:5] if ln.strip()]
+                has_hdr = any(
+                    re.match(r"^(?:■\s*[^\[]+?\s+)?\[(?:별표|별지)", hl)
+                    for hl in head_lines
+                )
+                if not has_hdr and title:
+                    txt = f"■ {law_name} {title}\n{txt}"
+                # Prevent inner cross-references inside a form/annex from being misread as a new top-level annex
+                safe_lines: list[str] = []
+                for li, ln in enumerate(txt.splitlines()):
+                    ls = ln.strip()
+                    if li > 0 and re.match(r"^(?:■\s*[^\[]+?\s+)?\[(?:별표|별지)", ls):
+                        # Keep top header (li==0), neutralize accidental line-start cross-ref inside the same file
+                        if not (li <= 2 and not re.match(r"^(?:■\s*[^\[]+?\s+)?\[(?:별표|별지)", txt.splitlines()[0].strip())):
+                            ln = "  " + ls if not ls.startswith("■") else ln
+                    safe_lines.append(ln)
+                txt = "\n".join(safe_lines)
+
+            parts_out.append(txt)
+
+    method_str = "+".join(used_methods) if used_methods else "law_bundle"
+    if any_ocr:
+        method_str += "+windows_korean_ocr"
+    return _clean_ws("\n\n".join(parts_out)), method_str, official_titles
 
 
 def extract_docx_text(path: Path) -> str:
@@ -720,8 +1107,64 @@ def parse_design_articles_doc(
 # =============================================================================
 
 
-def _split_statutory_articles(text: str, line_pages: list[int] | None = None) -> list[dict[str, Any]]:
-    """Split statutory notice/directive text into 제N조 articles (incl. 삭제) + 부칙 + 별표 (numbered or unnumbered)."""
+_FORM_BOILERPLATE_RE = re.compile(
+    r"^(?:특허로\(|온라인으로\s*제출|\(앞쪽\)|\(뒤쪽\)|\(제\d+쪽\)|\(\s*\d+\s*쪽|\(총\s*\d+쪽|210[㎜m]|※|\d+쪽\s*중)"
+)
+
+
+def _extract_statutory_annex_title(
+    label_prefix: str,
+    raw_rest: str,
+    lines: list[str],
+    idx_l: int,
+    has_law_prefix: bool,
+    fallback_id: str,
+    official_name: str | None = None,
+) -> str:
+    """Resolve human-searchable annex/form title while preserving existing 48-doc behavior."""
+    rest = raw_rest.strip()
+    rest_primary = rest.split("|", 1)[0].strip()
+    is_angle_only = bool(re.fullmatch(r"<[^>]+>", rest_primary))
+    if not has_law_prefix and not is_angle_only and not official_name:
+        return rest or fallback_id
+
+    rev_tags = re.findall(r"<[^>]+>", rest_primary)
+    rev_suffix = " ".join(rev_tags).strip()
+    name_part = official_name or re.sub(r"<[^>]+>", "", rest_primary).strip()
+
+    if not name_part:
+        for look in range(idx_l + 1, min(len(lines), idx_l + 8)):
+            cand = lines[look].strip()
+            if not cand:
+                continue
+            cand_primary = cand.split("|", 1)[0].strip()
+            if not cand_primary or _FORM_BOILERPLATE_RE.match(cand_primary):
+                continue
+            if re.match(r"^(?:■\s*[^\[]+?\s+)?\[(?:별표|별지)", cand_primary):
+                break
+            m_bk = re.fullmatch(r"【([^】]+)】", cand_primary)
+            if m_bk:
+                name_part = m_bk.group(1).strip()
+                break
+            if cand_primary.startswith("【"):
+                break
+            name_part = cand_primary[:100]
+            break
+
+    pieces = [label_prefix]
+    if name_part:
+        pieces.append(name_part)
+    if rev_suffix:
+        pieces.append(rev_suffix)
+    return " ".join(pieces).strip()
+
+
+def _split_statutory_articles(
+    text: str,
+    line_pages: list[int] | None = None,
+    official_titles: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Split statutory notice/directive/rule text into 제N조 articles (incl. 삭제) + 부칙 + 별표 + 별지서식."""
     lines = text.splitlines()
     sections: list[dict[str, Any]] = []
     cur_id = "전문"
@@ -755,31 +1198,57 @@ def _split_statutory_articles(text: str, line_pages: list[int] | None = None) ->
             if cur_lines:
                 cur_lines.append("")
             continue
-        m_ann = re.match(r"^\[별표(?:\s*(\d+[^\]]*))?\]\s*(.*)$", s)
+        m_ann = re.match(r"^(?:(■\s*[^\[]+?)\s+)?\[별표(?:\s*(\d+[^\]]*))?\s*\]\s*(.*)$", s)
         if m_ann:
-            _flush()
-            in_annex = True
-            in_addenda = False
-            ann_num = (m_ann.group(1) or "").strip()
-            if ann_num:
-                cur_id = f"별표{ann_num}"
-            else:
-                annex_seq += 1
-                cur_id = "별표" if annex_seq == 1 else f"별표_{annex_seq}"
-            cur_title = m_ann.group(2).strip() or cur_id
-            cur_lines = [s]
-            cur_pages = [pno]
-            continue
-        m_form = re.match(r"^\[별지\s*제\s*(\d+[^\]]*)\]\s*(.*)$", s)
+            # Skip indented cross-references neutralized inside an annex/form body
+            if not (ln.startswith("  ") and in_annex and not m_ann.group(1)):
+                _flush()
+                in_annex = True
+                in_addenda = False
+                has_pref = bool(m_ann.group(1))
+                ann_num = (m_ann.group(2) or "").strip()
+                if ann_num:
+                    cur_id = f"별표{re.sub(r'\s+', '', ann_num)}"
+                    label_pref = f"별표 {ann_num}"
+                else:
+                    annex_seq += 1
+                    cur_id = "별표" if annex_seq == 1 else f"별표_{annex_seq}"
+                    label_pref = "별표"
+                cur_title = _extract_statutory_annex_title(
+                    label_pref,
+                    m_ann.group(3),
+                    lines,
+                    idx_l,
+                    has_pref,
+                    cur_id,
+                    official_name=(official_titles or {}).get(cur_id),
+                )
+                cur_lines = [s]
+                cur_pages = [pno]
+                continue
+        m_form = re.match(r"^(?:(■\s*[^\[]+?)\s+)?\[별지\s*제\s*(\d+[^\]]*)\]\s*(.*)$", s)
         if m_form:
-            _flush()
-            in_annex = True
-            in_addenda = False
-            cur_id = f"별지제{re.sub(r'\s+', '', m_form.group(1))}"
-            cur_title = m_form.group(2).strip() or cur_id
-            cur_lines = [s]
-            cur_pages = [pno]
-            continue
+            if not (ln.startswith("  ") and in_annex and not m_form.group(1)):
+                _flush()
+                in_annex = True
+                in_addenda = False
+                has_pref = bool(m_form.group(1))
+                form_num_raw = m_form.group(2).strip()
+                form_num_compact = re.sub(r"\s+", "", form_num_raw)
+                cur_id = f"별지제{form_num_compact}"
+                label_pref = f"별지 제{form_num_raw}"
+                cur_title = _extract_statutory_annex_title(
+                    label_pref,
+                    m_form.group(3),
+                    lines,
+                    idx_l,
+                    has_pref,
+                    cur_id,
+                    official_name=(official_titles or {}).get(cur_id),
+                )
+                cur_lines = [s]
+                cur_pages = [pno]
+                continue
         if re.match(r"^부\s*칙\b", s) and not in_annex:
             if not in_addenda:
                 _flush()
@@ -826,6 +1295,7 @@ def parse_text_document(
     doc_out_dir: Path,
     spec: dict[str, Any],
     extraction_method: str,
+    official_titles: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Parse HWPX / HWP / DOCX statutory or general document into sections + chunks."""
     doc_id = spec["doc_id"]
@@ -834,7 +1304,7 @@ def parse_text_document(
     sec_dir.mkdir(parents=True, exist_ok=True)
 
     is_stat = "statutory" in spec.get("parser_hint", "")
-    raw_secs = _split_statutory_articles(full_text) if is_stat else []
+    raw_secs = _split_statutory_articles(full_text, official_titles=official_titles) if is_stat else []
     if not raw_secs or len(raw_secs) == 1:
         # Chunk large general text cleanly every ~8000 chars at paragraph boundaries
         paras = [p for p in full_text.split("\n") if p.strip()]
@@ -854,10 +1324,11 @@ def parse_text_document(
 
     toc_entries: list[dict[str, Any]] = []
     chunks: list[dict[str, Any]] = []
+    ocr_tag = " [WinOCR]" if "windows_korean_ocr" in extraction_method else ""
     for s in raw_secs:
         sid = s.get("section_id") or s["article_no"]
         title = f"{s['article_no']}({s['title']})" if s["article_no"].startswith("제") else s["title"]
-        cit = f"{spec['title']}({spec['edition']}) {title}"
+        cit = f"{spec['title']}({spec['edition']}) {title}{ocr_tag}"
         _write_json(
             sec_dir / f"{sid}.json",
             {
@@ -932,6 +1403,67 @@ def _is_page_broken_cmap(text: str) -> bool:
     return False
 
 
+def _extract_page_char_sorted(page: Any) -> str:
+    """Reconstruct visual reading order at character level for glyph-batched PDFs (Microsoft: Print To PDF).
+
+    Some HWP-printed 'Microsoft: Print To PDF' files emit Hangul glyphs before digits and punctuation
+    within the same visual line, causing stream-order extraction to detach article numbers (e.g.
+    '특허법 제\\n조\\n79') and split parentheses. Sorting individual character bounding boxes by visual
+    line (y-center) then horizontal x0 restores exact reading order without losing characters.
+    """
+    rd = page.get_text("rawdict")
+    chars: list[tuple[float, float, float, float, str]] = []
+    for blk in rd.get("blocks", []):
+        if blk.get("type") != 0:
+            continue
+        for ln in blk.get("lines", []):
+            dx, dy = ln.get("dir", (1.0, 0.0))
+            if abs(dy) > 0.5 and abs(dx) < 0.5:
+                continue
+            for sp in ln.get("spans", []):
+                sz = float(sp.get("size", 10.0) or 10.0)
+                for ch in sp.get("chars", []):
+                    c = ch.get("c", "")
+                    if not c:
+                        continue
+                    x0, y0, x1, y1 = ch["bbox"]
+                    yc = (y0 + y1) * 0.5
+                    chars.append((yc, x0, x1, sz, c))
+    if not chars:
+        return page.get_text("text")
+
+    chars.sort(key=lambda t: (t[0], t[1]))
+    lines_grp: list[list[tuple[float, float, float, float, str]]] = []
+    line_y_sum: list[float] = []
+    for ch in chars:
+        yc, x0, x1, sz, c = ch
+        tol = max(3.2, min(6.0, sz * 0.42))
+        if not lines_grp or abs(yc - (line_y_sum[-1] / len(lines_grp[-1]))) > tol:
+            lines_grp.append([ch])
+            line_y_sum.append(yc)
+        else:
+            lines_grp[-1].append(ch)
+            line_y_sum[-1] += yc
+
+    out_lines: list[str] = []
+    for grp in lines_grp:
+        grp.sort(key=lambda t: t[1])
+        buf: list[str] = []
+        prev_x1: float | None = None
+        for _, x0, x1, sz, c in grp:
+            if prev_x1 is not None:
+                gap = x0 - prev_x1
+                if gap > sz * 0.28 and buf and buf[-1] != " " and c != " ":
+                    buf.append(" ")
+            buf.append(c)
+            if prev_x1 is None or x1 > prev_x1:
+                prev_x1 = x1
+        s = re.sub(r"[ \t]+", " ", "".join(buf)).strip()
+        if s:
+            out_lines.append(s)
+    return "\n".join(out_lines)
+
+
 def _extract_pdf_pages_or_ocr(pdf_path: Path, spec: dict[str, Any], ocr_cache_dir: Path) -> tuple[list[dict[str, Any]], list[list[Any]], str]:
     """Extract PDF pages natively via PyMuPDF; run full or selective per-page Windows Korean OCR on broken CMap / image pages."""
     import pymupdf
@@ -940,9 +1472,12 @@ def _extract_pdf_pages_or_ocr(pdf_path: Path, spec: dict[str, Any], ocr_cache_di
     try:
         toc = doc.get_toc()
         n = len(doc)
+        producer = str((doc.metadata or {}).get("producer", "") or "")
+        use_char_sort = "microsoft: print to pdf" in producer.lower()
         pages: list[dict[str, Any]] = []
         for idx in range(n):
-            pages.append({"pdf_page": idx + 1, "text": _clean_ws(doc[idx].get_text("text"))})
+            raw_txt = _extract_page_char_sorted(doc[idx]) if use_char_sort else doc[idx].get_text("text")
+            pages.append({"pdf_page": idx + 1, "text": _clean_ws(raw_txt)})
     finally:
         doc.close()
 
@@ -988,7 +1523,7 @@ def _extract_pdf_pages_or_ocr(pdf_path: Path, spec: dict[str, Any], ocr_cache_di
                 pages[pno - 1]["ocr"] = True
         return pages, toc, "pymupdf_native_with_partial_winocr"
 
-    return pages, toc, "pymupdf_native"
+    return pages, toc, ("pymupdf_native_char_sorted" if use_char_sort else "pymupdf_native")
 
 
 def _build_sections_from_bookmarks(pages: list[dict[str, Any]], toc: list[list[Any]]) -> list[dict[str, Any]]:
@@ -1604,6 +2139,9 @@ def build_all_documents(
                 res = parse_tm_service_guide_doc(src_path, out_dir, tm_special_dir, spec)
             elif hint == "design_articles":
                 res = parse_design_articles_doc(src_path, out_dir, design_art_dir, spec)
+            elif spec["format"] == "zip" and magic == "zip_or_hwpx":
+                txt, sub_method, official_titles = extract_law_bundle_text(src_path, ocr_cache_dir=ocr_cache_dir)
+                res = parse_text_document(txt, out_dir, spec, sub_method, official_titles=official_titles)
             elif spec["format"] == "hwpx":
                 txt = extract_hwpx_text(src_path)
                 res = parse_text_document(txt, out_dir, spec, "hwpx_xml_native")

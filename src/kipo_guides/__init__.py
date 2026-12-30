@@ -5,4 +5,4 @@ from __future__ import annotations
 from .engine import DEFAULT_GUIDES_DIR, GuidesHubEngine
 
 __all__ = ["GuidesHubEngine", "DEFAULT_GUIDES_DIR"]
-__version__ = "0.1.0"
+__version__ = "1.2.0"

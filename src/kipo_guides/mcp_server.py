@@ -11,7 +11,7 @@ from .engine import VALID_DOMAINS, GuidesHubEngine, resolve_default_guides_dir
 
 SERVER_INFO = {
     "name": "kipo-guides-mcp",
-    "version": "1.1.0",
+    "version": "1.2.0",
 }
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
@@ -40,8 +40,9 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "name": "kipo_ip_get_toc",
         "description": (
             "Retrieve the structured table of contents (chapters, articles, page ranges) of any official "
-            "KIPO document by doc_id (e.g. 'patent_exam', 'patent_tech_guide', 'design_exam', 'tm_exam', "
-            "'registration_manual', 'trial_manual', 'patent_priority_notice')."
+            "KIPO document by doc_id (e.g. 'patent_exam', 'patent_tech_guide', 'fee_rules_20270101', "
+            "'patent_rules', 'patent_forms', 'design_exam', 'tm_exam', 'registration_manual', "
+            "'trial_manual', 'patent_priority_notice')."
         ),
         "inputSchema": {
             "type": "object",
