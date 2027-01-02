@@ -21,11 +21,14 @@ if str(SRC_DIR) not in sys.path:
 
 from kipo_guides.downloader import (  # noqa: E402
     STATIC_SOURCES,
+    _origin_method_for_url,
     _parse_law_go_kr_byl_items,
     parse_latest_content_edition,
 )
-from kipo_guides.engine import GuidesHubEngine  # noqa: E402
+from kipo_guides.engine import VALID_DOMAINS, GuidesHubEngine  # noqa: E402
 from kipo_guides.parsers import (  # noqa: E402
+    _build_sections_copyright_ai_cases,
+    _build_sections_copyright_guide,
     _build_sections_patent_tech_guide,
     _extract_page_char_sorted,
     _split_statutory_articles,
@@ -207,7 +210,8 @@ class TestPublicCodeOnlyRepo(unittest.TestCase):
             self.assertEqual(bad, [], f"KIPO data must never be tracked in public repo: {bad}")
 
     def test_source_catalog_integrity(self) -> None:
-        self.assertGreaterEqual(len(STATIC_SOURCES), 51)
+        self.assertGreaterEqual(len(STATIC_SOURCES), 56)
+        self.assertIn("copyright", VALID_DOMAINS)
         by_id = {s.doc_id: s for s in STATIC_SOURCES}
         for required_doc in (
             "tm_similar_criteria_2027_rules",
@@ -218,15 +222,24 @@ class TestPublicCodeOnlyRepo(unittest.TestCase):
             "fee_rules_20270316",
             "patent_rules",
             "patent_forms",
+            "copyright_ai_cases",
+            "copyright_ai_fairuse",
+            "copyright_ai_registration",
+            "copyright_ai_dispute",
+            "copyright_ai_guide",
         ):
             self.assertIn(required_doc, by_id)
         for fee_id in ("fee_rules_20261228", "fee_rules_20270101", "fee_rules_20270316"):
             self.assertNotIn("현행", by_id[fee_id].title)
             self.assertNotIn("현행", by_id[fee_id].edition)
         domains = {s.domain for s in STATIC_SOURCES}
-        for dom in ("patent", "design", "trademark", "common"):
+        for dom in ("patent", "design", "trademark", "common", "copyright"):
             self.assertIn(dom, domains)
-        allowed_prefixes = ("https://www.moip.go.kr/", "https://www.law.go.kr/")
+        allowed_prefixes = (
+            "https://www.moip.go.kr/",
+            "https://www.law.go.kr/",
+            "https://www.copyright.or.kr/",
+        )
         for s in STATIC_SOURCES:
             self.assertTrue(
                 s.source_page_url.startswith(allowed_prefixes),
@@ -237,6 +250,10 @@ class TestPublicCodeOnlyRepo(unittest.TestCase):
                     s.download_url.startswith(allowed_prefixes),
                     f"Invalid download_url for {s.doc_id}: {s.download_url}",
                 )
+        self.assertEqual(
+            _origin_method_for_url("https://www.copyright.or.kr/information-materials/publication/research-report/download.do?brdctsno=56352&brdctsfileno=28780"),
+            "downloaded_copyright_or_kr",
+        )
 
     def test_law_go_kr_byl_html_parser_skips_future_preview(self) -> None:
         sample_html = '''
@@ -397,6 +414,46 @@ class TestPublicCodeOnlyRepo(unittest.TestCase):
         self.assertIn("제15부 컴퓨터 소프트웨어 분야 > 2. 기재요건", hiers)
         self.assertIn("기타(구 기술분야별 심사기준) > 제4장 기능성음용수관련발명", hiers)
 
+    def test_copyright_ai_cases_and_guide_section_parsers(self) -> None:
+        spread_units = [
+            {"pdf_page": 1, "spread_side": "", "text": "생성형 AI 저작권 상담사례집"},
+            {"pdf_page": 3, "spread_side": "L", "text": "생성형 AI 저작권 상담사례집"},
+            {"pdf_page": 3, "spread_side": "R", "text": "들어가며01\nPART"},
+            {"pdf_page": 4, "spread_side": "L", "text": "일러두기 본문"},
+            {"pdf_page": 31, "spread_side": "R", "text": "생성형 AI 저작권 상담사례\n05\nPART"},
+            {"pdf_page": 32, "spread_side": "L", "text": "Q\n01\nAI로 작성한 원고, 계약 위반일까?\n질의 본문"},
+            {"pdf_page": 32, "spread_side": "R", "text": "A\n01\n답변 본문"},
+            {"pdf_page": 52, "spread_side": "L", "text": "Q\n18\n학교 과제물 활용?\nQ18 본문"},
+            {"pdf_page": 52, "spread_side": "R", "text": "Q\n19\n협업 과정 AI 활용?\nQ19 본문"},
+            {"pdf_page": 57, "spread_side": "R", "text": "저작권법률지원센터\n소개06\nPART"},
+        ]
+        c_secs = _build_sections_copyright_ai_cases(spread_units)
+        by_sid = {s["section_id"]: s for s in c_secs}
+        self.assertIn("PART01", by_sid)
+        self.assertIn("Q01", by_sid)
+        self.assertIn("Q18", by_sid)
+        self.assertIn("Q19", by_sid)
+        self.assertIn("PART06", by_sid)
+        self.assertEqual([u["spread_side"] for u in by_sid["Q18"]["pages"]], ["L"])
+        self.assertEqual([u["spread_side"] for u in by_sid["Q19"]["pages"]], ["R"])
+
+        guide_pages = [
+            {"pdf_page": 1, "text": "안내서 표지"},
+            {"pdf_page": 6, "text": "생성형 인공지능\nⅠ"},
+            {"pdf_page": 7, "text": "본문 1"},
+            {"pdf_page": 12, "text": "공정이용 해설\nⅡ"},
+            {"pdf_page": 13, "text": "본문 2"},
+            {"pdf_page": 20, "text": "부록"},
+            {"pdf_page": 21, "text": "21\n해외 판결\n부록1\n본문"},
+            {"pdf_page": 25, "text": "25\n내용\n공정이용 규정이 현장에서 적용될 수 없다는 의견임\n권리자 및 AI 개발사 의견 수렴 결과\n부록2"},
+        ]
+        g_secs = _build_sections_copyright_guide(guide_pages)
+        g_titles = [s["title"] for s in g_secs]
+        self.assertIn("Ⅰ. 생성형 인공지능", g_titles)
+        self.assertIn("Ⅱ. 공정이용 해설", g_titles)
+        self.assertIn("부록1 해외 판결", g_titles)
+        self.assertIn("부록2 권리자 및 AI 개발사 의견 수렴 결과", g_titles)
+
     def test_missing_data_guides_helpful_error(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             eng = GuidesHubEngine(guides_dir=Path(td))
@@ -478,7 +535,7 @@ class TestPublicCodeOnlyRepo(unittest.TestCase):
             lines = [ln for ln in proc.stdout.decode("utf-8").splitlines() if ln.strip()]
             self.assertEqual(len(lines), len(reqs))
             resps = [json.loads(ln) for ln in lines]
-            self.assertEqual(resps[0]["result"]["serverInfo"], {"name": "kipo-guides-mcp", "version": "1.2.1"})
+            self.assertEqual(resps[0]["result"]["serverInfo"], {"name": "kipo-guides-mcp", "version": "1.3.0"})
             self.assertEqual(len(resps[1]["result"]["tools"]), 7)
             for r in resps[2:]:
                 self.assertFalse(r["result"]["isError"], f"MCP tool call failed: {r}")

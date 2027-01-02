@@ -11,7 +11,7 @@ from .engine import VALID_DOMAINS, GuidesHubEngine, resolve_default_guides_dir
 
 SERVER_INFO = {
     "name": "kipo-guides-mcp",
-    "version": "1.2.1",
+    "version": "1.3.0",
 }
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
@@ -20,9 +20,9 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "kipo_ip_list_docs",
         "description": (
-            "List all indexed official MOIP (formerly KIPO) & IPTAB IP primary regulations, examination guidelines, "
-            "notices (including 2027.1.1 effective revisions), and manuals across 5 domains (patent, design, "
-            "trademark, common, trial) with editions, source URLs, extraction methods, and counts."
+            "List all indexed official Korean IP primary regulations, examination guidelines, notices, manuals, "
+            "and MCST/KCC generative AI copyright guides across 6 domains (patent, design, trademark, common, "
+            "trial, copyright) with editions, source URLs, extraction methods, and counts."
         ),
         "inputSchema": {
             "type": "object",
@@ -30,7 +30,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "domain": {
                     "type": "string",
                     "enum": list(VALID_DOMAINS),
-                    "description": "Optional domain filter (patent, design, trademark, common, trial).",
+                    "description": "Optional domain filter (patent, design, trademark, common, trial, copyright).",
                 }
             },
             "additionalProperties": False,
@@ -39,10 +39,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "kipo_ip_get_toc",
         "description": (
-            "Retrieve the structured table of contents (chapters, articles, page ranges) of any official "
-            "KIPO document by doc_id (e.g. 'patent_exam', 'patent_tech_guide', 'fee_rules_20270101', "
-            "'patent_rules', 'patent_forms', 'design_exam', 'tm_exam', 'registration_manual', "
-            "'trial_manual', 'patent_priority_notice')."
+            "Retrieve the structured table of contents (chapters, articles, Q&A cases, page ranges) of any official "
+            "document by doc_id (e.g. 'patent_exam', 'patent_tech_guide', 'fee_rules_20270101', 'patent_rules', "
+            "'patent_forms', 'design_exam', 'tm_exam', 'registration_manual', 'trial_manual', 'copyright_ai_cases', "
+            "'copyright_ai_fairuse', 'copyright_ai_registration', 'copyright_ai_dispute', 'copyright_ai_guide')."
         ),
         "inputSchema": {
             "type": "object",
@@ -57,9 +57,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "kipo_ip_search",
         "description": (
-            "Search across KIPO's official primary IP guidelines, directives, notices, and manuals "
-            "(patent, design, trademark, common procedure/registration, IPT trial). Always use this to cite "
-            "official KIPO provisions with exact section/page citations instead of third-party blogs."
+            "Search across official Korean primary IP guidelines, directives, notices, manuals, and MCST/KCC "
+            "generative AI copyright guides & Q&A cases (patent, design, trademark, common procedure/registration/fees, "
+            "IPTAB trial, copyright). Always use this to cite official provisions with exact section/page citations "
+            "instead of third-party blogs."
         ),
         "inputSchema": {
             "type": "object",
@@ -90,10 +91,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "doc_id": {"type": "string", "description": "Document ID (e.g. 'patent_exam', 'tm_priority_notice', 'trial_manual')."},
+                "doc_id": {"type": "string", "description": "Document ID (e.g. 'patent_exam', 'tm_priority_notice', 'trial_manual', 'copyright_ai_cases')."},
                 "ref": {
                     "type": "string",
-                    "description": "section_id (from TOC/search), article ('제6조'), tm_exam page code ('60213'), 'p.123', or heading keyword.",
+                    "description": "section_id (from TOC/search, e.g. 'S001', 'Q09', 'PART03'), article ('제6조'), tm_exam page code ('60213'), 'p.123', or heading keyword.",
                 },
                 "pdf_page": {"type": "integer", "description": "Optional specific PDF page inside a multi-page section."},
                 "max_chars": {"type": "integer", "default": 16000, "minimum": 500, "maximum": 100000},

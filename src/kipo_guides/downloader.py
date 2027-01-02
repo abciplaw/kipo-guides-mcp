@@ -32,6 +32,7 @@ DEFAULT_GUIDES_DIR = PROJECT_ROOT / "data_guides"
 KST = timezone(timedelta(hours=9))
 
 BASE_URL = "https://www.moip.go.kr"
+COPYRIGHT_BASE_URL = "https://www.copyright.or.kr"
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -41,7 +42,7 @@ USER_AGENT = (
 @dataclass(frozen=True)
 class SourceSpec:
     doc_id: str
-    domain: str  # patent | design | trademark | common | trial
+    domain: str  # patent | design | trademark | common | trial | copyright
     title: str
     edition: str
     filename: str
@@ -622,6 +623,62 @@ STATIC_SOURCES: list[SourceSpec] = [
         law_nw_jo_yn="Y",
         law_parts=("forms",),
     ),
+    # --- G. Copyright (MCST & Korea Copyright Commission — copyright.or.kr) ---
+    SourceSpec(
+        doc_id="copyright_ai_cases",
+        domain="copyright",
+        title="생성형 AI 저작권 상담사례집",
+        edition="2026.12. 발행 (문화체육관광부 · 한국저작권위원회 저작권법률지원센터, 저작권관계자료 2026-04)",
+        filename="생성형_AI_저작권_상담사례집_202612.pdf",
+        expected_format="pdf",
+        source_page_url=f"{COPYRIGHT_BASE_URL}/information-materials/publication/research-report/view.do?brdctsno=56352",
+        download_url=f"{COPYRIGHT_BASE_URL}/information-materials/publication/research-report/download.do?brdctsno=56352&brdctsfileno=28780",
+        parser_hint="copyright_ai_cases",
+    ),
+    SourceSpec(
+        doc_id="copyright_ai_fairuse",
+        domain="copyright",
+        title="생성형 인공지능의 저작물 학습에 대한 저작권법상 공정이용 안내서",
+        edition="2026.02.26. 발행 (문화체육관광부 · 한국저작권위원회)",
+        filename="생성형_AI_저작물_학습_공정이용_안내서_202602.pdf",
+        expected_format="pdf",
+        source_page_url=f"{COPYRIGHT_BASE_URL}/information-materials/publication/research-report/view.do?brdctsno=55211",
+        download_url=f"{COPYRIGHT_BASE_URL}/information-materials/publication/research-report/download.do?brdctsno=55211&brdctsfileno=27067",
+        parser_hint="copyright_guide",
+    ),
+    SourceSpec(
+        doc_id="copyright_ai_registration",
+        domain="copyright",
+        title="생성형 인공지능 활용 저작물의 저작권 등록 안내서",
+        edition="2025.06.30. 발행 (문화체육관광부 · 한국저작권위원회, 저작권관계자료 2025-02)",
+        filename="생성형_AI_활용_저작물_저작권_등록_안내서_202506.pdf",
+        expected_format="pdf",
+        source_page_url=f"{COPYRIGHT_BASE_URL}/information-materials/publication/research-report/view.do?brdctsno=54253",
+        download_url=f"{COPYRIGHT_BASE_URL}/information-materials/publication/research-report/download.do?brdctsno=54253&brdctsfileno=25590",
+        parser_hint="copyright_guide",
+    ),
+    SourceSpec(
+        doc_id="copyright_ai_dispute",
+        domain="copyright",
+        title="생성형 인공지능 결과물에 의한 저작권 분쟁 예방 안내서",
+        edition="2025.06.30. 발행 (문화체육관광부 · 한국저작권위원회, 저작권관계자료 2025-03)",
+        filename="생성형_AI_결과물_저작권_분쟁_예방_안내서_202506.pdf",
+        expected_format="pdf",
+        source_page_url=f"{COPYRIGHT_BASE_URL}/information-materials/publication/research-report/view.do?brdctsno=54252",
+        download_url=f"{COPYRIGHT_BASE_URL}/information-materials/publication/research-report/download.do?brdctsno=54252&brdctsfileno=25589",
+        parser_hint="copyright_guide",
+    ),
+    SourceSpec(
+        doc_id="copyright_ai_guide",
+        domain="copyright",
+        title="생성형 AI 저작권 안내서",
+        edition="2023.12.27. 발행 (문화체육관광부 · 한국저작권위원회, 저작권관계자료 2023-10)",
+        filename="생성형_AI_저작권_안내서_202312.pdf",
+        expected_format="pdf",
+        source_page_url=f"{COPYRIGHT_BASE_URL}/information-materials/publication/research-report/view.do?brdctsno=52591",
+        download_url=f"{COPYRIGHT_BASE_URL}/information-materials/publication/research-report/download.do?brdctsno=52591&brdctsfileno=22636",
+        parser_hint="copyright_guide",
+    ),
 ]
 
 
@@ -674,6 +731,8 @@ def _origin_method_for_url(url: str) -> str:
     host = urllib.parse.urlparse(url).netloc.lower()
     if "law.go.kr" in host:
         return "downloaded_law_go_kr"
+    if "copyright.or.kr" in host:
+        return "downloaded_copyright_or_kr"
     return "downloaded_moip_go_kr"
 
 
@@ -1357,7 +1416,7 @@ def collect_all_sources(
         "total_raw_size_mb": round(sum(r["file_size_bytes"] for r in records) / (1024 * 1024), 2),
         "by_domain": {
             dom: sum(1 for r in records if r["domain"] == dom)
-            for dom in ("patent", "design", "trademark", "common", "trial")
+            for dom in ("patent", "design", "trademark", "common", "trial", "copyright")
         },
         "sources": records,
         "skipped_optional": skipped_optional,

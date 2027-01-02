@@ -2,7 +2,10 @@ KIPO Guides MCP (kipo-guides-mcp)
 Copyright 2026 ABC IP LAW (ABC특허법률사무소, https://abcip.co.kr)
 
 This software provides local downloading, parsing, and MCP server tools for
-official public Korean IP regulations published by the Ministry of Intellectual
-Property (MOIP, formerly KIPO / 지식재산처) and IPTAB (특허심판원).
-Official MOIP/KIPO documents are NOT redistributed in this repository; users download
-and index them locally in compliance with Korean Copyright Act and KOGL terms.
+official public Korean IP regulations and guidelines published by the Ministry of
+Intellectual Property (MOIP, formerly KIPO / 지식재산처), Korea National Law
+Information Center (law.go.kr), IPTAB (특허심판원), and the Ministry of Culture,
+Sports and Tourism / Korea Copyright Commission (문화체육관광부 · 한국저작권위원회).
+Official government/commission documents are NOT redistributed in this repository;
+users download and index them locally in compliance with Korean Copyright Act and
+KOGL (공공누리) terms.

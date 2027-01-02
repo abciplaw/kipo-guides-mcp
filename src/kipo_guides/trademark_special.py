@@ -30,10 +30,20 @@ def normalize_class_no(val: Any) -> str:
     return s
 
 
+_CTRL_STRIP_RE = re.compile(r"[\x00-\x07\x0b\x0c\x0e-\x1f\u200b-\u200d\ufeff\u00ad]")
+
+
 def _clean_ws(text: str) -> str:
     if not text:
         return ""
-    text = text.replace("\u00a0", " ").replace("\r\n", "\n").replace("\r", "\n")
+    text = _CTRL_STRIP_RE.sub("", text)
+    text = (
+        text.replace("\u00a0", " ")
+        .replace("\u2009", " ")
+        .replace("\x08", " ")
+        .replace("\r\n", "\n")
+        .replace("\r", "\n")
+    )
     lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in text.split("\n")]
     out: list[str] = []
     for ln in lines:

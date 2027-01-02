@@ -1,11 +1,12 @@
-"""Zero-dependency runtime query engine for unified KIPO official IP regulations.
+"""Zero-dependency runtime query engine for unified Korean official IP regulations hub.
 
-Covers 5 official KIPO domains:
-  - patent    (특허·실용신안 심사기준, 기술분야별 심사실무가이드, 심사사무취급규정, 우선심사 고시/가이드/첨단기술 공고문, PCT 등)
-  - design    (디자인 심사기준, 디자인심사사무취급규정, 디자인 우선심사 고시, 2026 디자인 물품목록, 도면 가이드북, 헤이그 등)
+Covers 6 official IP domains:
+  - patent    (특허·실용신안 심사기준, 기술분야별 심사실무가이드, 특허법 시행규칙/별지서식, 심사사무취급규정, 우선심사 고시/가이드/첨단기술 공고문, PCT 등)
+  - design    (디자인 심사기준, 디자인심사사무취급규정, 디자인 우선심사 고시, 디자인 물품목록, 도면 가이드북, 헤이그 등)
   - trademark (상표심사기준, 상표심사사무취급규정, 우선심사 고시, 유사상품 심사기준 니스 13판, 서비스업 유사군코드 해설서, 마드리드 등)
-  - common    (일괄심사 고시, 출원방식심사기준, 등록업무 편람, 등록사무취급규정, 등록실무지침, 권리회복 가이드라인)
+  - common    (특허료 등의 징수규칙 시행일별 3판, 일괄심사 고시, 출원방식심사기준, 등록업무 편람, 등록사무취급규정, 등록실무지침, 권리회복 가이드라인)
   - trial     (특허심판원 심판편람 제14판)
+  - copyright (문화체육관광부 · 한국저작권위원회 생성형 AI 저작권 상담사례집 및 안내서 4종: 저작권 안내서·등록·분쟁 예방·공정이용)
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_GUIDES_DIR = PROJECT_ROOT / "data_guides"
-VALID_DOMAINS = ("patent", "design", "trademark", "common", "trial")
+VALID_DOMAINS = ("patent", "design", "trademark", "common", "trial", "copyright")
 
 
 def resolve_default_guides_dir() -> Path:
@@ -383,26 +384,66 @@ class GuidesHubEngine:
                     max_chars,
                 )
 
-        # Match exact section_id, numeric article ('6' -> '제6조'), PDF page number, or title substring
+        # Match exact section_id, numeric article ('6' -> '제6조'), Q-case ('Q.1' -> 'q01'), PDF page number, or title substring
         r_norm = normalize_text(r)
         if re.fullmatch(r"\d+", r_norm):
             art_norm = f"제{r_norm}조"
         else:
             art_norm = r_norm
+        m_q = re.fullmatch(r"q\.?(\d{1,2})", r_norm)
+        q_norm = f"q{int(m_q.group(1)):02d}" if m_q else ""
 
         target_sid = None
         for s in secs:
-            if s["section_id"] == r or normalize_text(s["section_id"]) in (r_norm, art_norm):
+            sid_norm = normalize_text(s["section_id"])
+            if s["section_id"] == r or sid_norm in (r_norm, art_norm) or (q_norm and sid_norm == q_norm):
                 target_sid = s["section_id"]
                 break
         # Explicit PDF page reference ('p.4', 'p4') MUST take precedence over title substring match ('p.49~60')!
         if target_sid is None and re.fullmatch(r"p\.?(\d+)", r, re.I):
             pnum = int(re.sub(r"[^0-9]", "", r))
-            for s in secs:
-                if s.get("pdf_page_start", 0) <= pnum <= s.get("pdf_page_end", 0):
-                    target_sid = s["section_id"]
-                    pdf_page = pnum
-                    break
+            matching_secs = [
+                s for s in secs if s.get("pdf_page_start", 0) <= pnum <= s.get("pdf_page_end", 0)
+            ]
+            if len(matching_secs) > 1:
+                # Spread PDF page split across two adjacent sections (e.g. left half Q02, right half Q03)
+                parts_txt: list[str] = []
+                hiers: list[str] = []
+                any_ocr = False
+                for ms in matching_secs:
+                    msec = self._load_section(did, ms["section_id"])
+                    hits = [p for p in msec.get("pages", []) if p.get("pdf_page") == pnum]
+                    if hits:
+                        hiers.append(msec["hierarchy"])
+                        for hp in hits:
+                            side = hp.get("spread_side")
+                            lbl = f"[PDF p.{pnum} ({'좌' if side == 'L' else '우'})]\n" if side in ("L", "R") else ""
+                            parts_txt.append(f"{lbl}{hp['text']}")
+                            if hp.get("ocr"):
+                                any_ocr = True
+                if parts_txt:
+                    em = str(toc.get("extraction_method", ""))
+                    is_ocr = any_ocr or ("windows_korean_ocr" in em and "partial_winocr" not in em)
+                    ocr_tag = " [WinOCR]" if is_ocr else ""
+                    hier_joined = " / ".join(hiers)
+                    cit = f"{toc['title']}({toc['edition']}) {hier_joined}, PDF p.{pnum}{ocr_tag}"
+                    return self._finalize_section(
+                        {
+                            "doc_id": did,
+                            "domain": toc["domain"],
+                            "section_id": matching_secs[0]["section_id"],
+                            "title": matching_secs[0]["title"],
+                            "hierarchy": hier_joined,
+                            "extraction_method": toc.get("extraction_method"),
+                            "citation": cit,
+                            "pdf_pages": [pnum],
+                            "text": "\n\n".join(parts_txt),
+                        },
+                        max_chars,
+                    )
+            if matching_secs:
+                target_sid = matching_secs[0]["section_id"]
+                pdf_page = pnum
         if target_sid is None:
             for s in secs:
                 if art_norm and (
@@ -422,12 +463,22 @@ class GuidesHubEngine:
         pdf_pages = list(range(sec.get("pdf_page_start", 1), sec.get("pdf_page_end", 1) + 1))
 
         if pdf_page is not None and sec.get("pages"):
-            hit_p = next((p for p in sec["pages"] if p.get("pdf_page") == pdf_page), None)
-            if hit_p:
-                text = hit_p["text"]
+            hit_pages = [p for p in sec["pages"] if p.get("pdf_page") == pdf_page]
+            if hit_pages:
+                if len(hit_pages) == 1:
+                    text = hit_pages[0]["text"]
+                else:
+                    text = "\n\n".join(
+                        (
+                            f"[PDF p.{pdf_page} ({'좌' if p.get('spread_side') == 'L' else '우'})]\n{p['text']}"
+                            if p.get("spread_side") in ("L", "R")
+                            else p["text"]
+                        )
+                        for p in hit_pages
+                    )
                 pdf_pages = [pdf_page]
                 em = str(toc.get("extraction_method", ""))
-                is_ocr = bool(hit_p.get("ocr")) or (
+                is_ocr = any(bool(p.get("ocr")) for p in hit_pages) or (
                     "windows_korean_ocr" in em and "partial_winocr" not in em
                 )
                 ocr_tag = " [WinOCR]" if is_ocr else ""

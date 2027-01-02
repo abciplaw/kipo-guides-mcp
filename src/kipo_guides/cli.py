@@ -35,7 +35,7 @@ def _csv(raw: str | None) -> list[str] | None:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="kipo_guides",
-        description="Unified Official KIPO IP Regulations & Examination Guides CLI (Patent, Design, Trademark, Common, Trial)",
+        description="Unified Official Korean IP Regulations & Guidelines CLI (Patent, Design, Trademark, Common, Trial, Copyright)",
     )
     sub = p.add_subparsers(dest="command", required=True)
 
@@ -62,9 +62,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_toc.add_argument("--guides-dir", type=Path, default=None)
     p_toc.add_argument("--json", action="store_true", dest="as_json")
 
-    p_s = sub.add_parser("search", help="Search across all 5 KIPO IP domains")
+    p_s = sub.add_parser("search", help="Search across all 6 Korean IP domains")
     p_s.add_argument("query")
-    p_s.add_argument("--domains", help="Comma-separated domains (patent,design,trademark,common,trial)")
+    p_s.add_argument("--domains", help="Comma-separated domains (patent,design,trademark,common,trial,copyright)")
     p_s.add_argument("--docs", help="Comma-separated doc_ids")
     p_s.add_argument("--limit", type=int, default=12)
     p_s.add_argument("--guides-dir", type=Path, default=None)
@@ -134,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.as_json:
             _print_json(res)
         else:
-            print(f"=== KIPO 공식 규정 통합 허브 ({res['total_documents']}종) ===")
+            print(f"=== 공식 IP 규정·안내서 통합 허브 ({res['total_documents']}종) ===")
             for d in res["documents"]:
                 print(f"  [{d['domain']:9s}] {d['doc_id']:26s} | {d['title']} ({d['edition']}) | {d['section_count']}섹션 | {d['extraction_method']}")
         return 0

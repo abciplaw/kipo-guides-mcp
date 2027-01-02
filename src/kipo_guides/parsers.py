@@ -1989,6 +1989,352 @@ def _build_sections_from_headings_or_chunks(pages: list[dict[str, Any]], chunk_p
     return sections
 
 
+def _extract_spread_pdf_pages(pdf_path: Path) -> tuple[list[dict[str, Any]], int]:
+    """Extract 2-up spread PDFs in strict left-half then right-half reading order.
+
+    Returns (units, total_pdf_pages) where each unit preserves the real 1-based PDF sheet
+    number (`pdf_page`) plus `spread_side` ('L', 'R', or '' for single-page sheets).
+    """
+    import pymupdf
+
+    units: list[dict[str, Any]] = []
+    with pymupdf.open(str(pdf_path)) as doc:
+        total_pdf_pages = len(doc)
+        for idx in range(total_pdf_pages):
+            page = doc[idx]
+            w, h = page.rect.width, page.rect.height
+            if w > h * 1.15:
+                left_txt = _clean_ws(page.get_text("text", clip=pymupdf.Rect(0, 0, w / 2, h)))
+                right_txt = _clean_ws(page.get_text("text", clip=pymupdf.Rect(w / 2, 0, w, h)))
+                units.append({"pdf_page": idx + 1, "spread_side": "L", "text": left_txt})
+                units.append({"pdf_page": idx + 1, "spread_side": "R", "text": right_txt})
+            else:
+                txt = _clean_ws(page.get_text("text"))
+                units.append({"pdf_page": idx + 1, "spread_side": "", "text": txt})
+    return units, total_pdf_pages
+
+
+def _build_sections_copyright_ai_cases(units: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Dedicated PART + Q.01~Q.NN section builder for MCST/KCC 생성형 AI 저작권 상담사례집 (2-up spread PDF)."""
+    non_empty = [u for u in units if u.get("text")]
+    if not non_empty:
+        return []
+
+    def _detect_part_divider(lines: list[str]) -> tuple[int, str] | None:
+        if not lines or len(lines) > 6:
+            return None
+        if not any(ln == "PART" or re.match(r"^PART\s*0?\d+$", ln) for ln in lines):
+            return None
+        pnum: int | None = None
+        title_parts: list[str] = []
+        for ln in lines:
+            if ln in ("PART", "생성형 AI 저작권 상담사례집"):
+                continue
+            m_p = re.match(r"^PART\s*0?(\d+)$", ln)
+            if m_p:
+                pnum = int(m_p.group(1))
+                continue
+            if re.fullmatch(r"0?[1-9]", ln):
+                pnum = int(ln)
+                continue
+            m_trail = re.match(r"^(.*?)0([1-9])$", ln)
+            if m_trail and pnum is None:
+                if m_trail.group(1).strip():
+                    title_parts.append(m_trail.group(1).strip())
+                pnum = int(m_trail.group(2))
+                continue
+            title_parts.append(ln)
+        if pnum is None:
+            return None
+        ptitle = re.sub(r"\s+", " ", " ".join(title_parts)).strip()
+        label = f"PART {pnum:02d} {ptitle}" if ptitle else f"PART {pnum:02d}"
+        return pnum, label
+
+    def _detect_q_start(lines: list[str]) -> tuple[int, str] | None:
+        if not lines:
+            return None
+        if lines[0] == "Q" and len(lines) >= 3 and re.fullmatch(r"\d{2}", lines[1]):
+            qnum = int(lines[1])
+            qtitle = lines[2]
+            if not qtitle.endswith("?") and len(lines) >= 4 and lines[3].endswith("?") and len(lines[3]) <= 40:
+                qtitle = f"{qtitle} {lines[3]}"
+            return qnum, re.sub(r"\s+", " ", qtitle).strip()
+        m_one = re.match(r"^Q\.?\s*(\d{2})\s+(\S.*)$", lines[0])
+        if m_one:
+            qnum = int(m_one.group(1))
+            qtitle = m_one.group(2).strip()
+            if not qtitle.endswith("?") and len(lines) >= 2 and lines[1].endswith("?") and len(lines[1]) <= 40:
+                qtitle = f"{qtitle} {lines[1]}"
+            return qnum, re.sub(r"\s+", " ", qtitle).strip()
+        return None
+
+    sections: list[dict[str, Any]] = []
+    cur_sec: dict[str, Any] | None = None
+    cur_part_label = ""
+    in_cases_part = False
+
+    def _flush() -> None:
+        nonlocal cur_sec
+        if cur_sec is not None and cur_sec["pages"]:
+            ps = cur_sec["pages"][0]["pdf_page"]
+            pe = cur_sec["pages"][-1]["pdf_page"]
+            cur_sec["pdf_page_start"] = ps
+            cur_sec["pdf_page_end"] = pe
+            sections.append(cur_sec)
+        cur_sec = None
+
+    for u in units:
+        txt = u.get("text", "")
+        if not txt:
+            continue
+        lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
+        if not lines:
+            continue
+        # Skip blank divider-back left pages that contain only the book running title
+        if len(lines) == 1 and lines[0] == "생성형 AI 저작권 상담사례집":
+            continue
+
+        part_hit = _detect_part_divider(lines)
+        if part_hit is not None:
+            _flush()
+            pnum, plabel = part_hit
+            cur_part_label = plabel
+            in_cases_part = "상담사례" in plabel or pnum == 5
+            if in_cases_part:
+                # Wait for Q.01..Q.NN right after the PART 05 divider page
+                continue
+            cur_sec = {
+                "section_id": f"PART{pnum:02d}",
+                "title": plabel,
+                "hierarchy": plabel,
+                "pages": [u],
+            }
+            continue
+
+        if in_cases_part:
+            q_hit = _detect_q_start(lines)
+            if q_hit is not None:
+                _flush()
+                qnum, qtitle = q_hit
+                full_q = f"Q.{qnum:02d} {qtitle}"
+                hier = f"{cur_part_label} > {full_q}" if cur_part_label else full_q
+                cur_sec = {
+                    "section_id": f"Q{qnum:02d}",
+                    "title": full_q,
+                    "hierarchy": hier,
+                    "pages": [u],
+                }
+                continue
+
+        if cur_sec is None:
+            cur_sec = {
+                "section_id": "S001",
+                "title": "표지 및 목차",
+                "hierarchy": "표지 및 목차",
+                "pages": [u],
+            }
+        else:
+            cur_sec["pages"].append(u)
+
+    _flush()
+    if len(sections) < 4:
+        return _build_sections_from_headings_or_chunks(units)
+    return sections
+
+
+def _build_sections_copyright_guide(pages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Dedicated chapter/part/appendix section builder for MCST/KCC generative AI copyright guides.
+
+    Handles the 3 official KCC InDesign templates:
+      1) Roman-numeral Part dividers (`Ⅰ`~`Ⅳ`) + `부록1`..`부록N` (공정이용 안내서)
+      2) Numeric chapter dividers (`1`~`8`) + `부록` (저작권 등록 안내서, 분쟁 예방 안내서)
+      3) `제1장`~`제6장` + `Q&A` + `부록1`..`부록6` dividers with vertical margin tabs (생성형 AI 저작권 안내서)
+    """
+    non_empty = [p for p in pages if p.get("text")]
+    if not non_empty:
+        return []
+
+    tab_tokens = frozenset({"제1장", "제2장", "제3장", "제4장", "제5장", "제6장", "Q&A", "부 록", "부록"})
+    roman_set = frozenset({"Ⅰ", "Ⅱ", "Ⅲ", "Ⅳ", "Ⅴ", "Ⅵ"})
+
+    def _strip_margin_tabs(lines: list[str]) -> list[str]:
+        # Remove leading/trailing vertical right-margin index tab stacks (>=4 tab lines)
+        out = list(lines)
+        # Check for runs of >=4 consecutive tab tokens and remove them
+        i = 0
+        cleaned: list[str] = []
+        while i < len(out):
+            if out[i] in tab_tokens:
+                j = i
+                while j < len(out) and out[j] in tab_tokens:
+                    j += 1
+                if j - i >= 4:
+                    i = j
+                    continue
+            cleaned.append(out[i])
+            i += 1
+        return cleaned
+
+    starts: list[tuple[int, str, str]] = []  # (pdf_page, title, hierarchy)
+    in_appendix = False
+    seen_appendix_nums: set[str] = set()
+
+    for p in pages:
+        pno = p["pdf_page"]
+        if pno < 6:
+            continue
+        raw_lines = [ln.strip() for ln in p["text"].splitlines() if ln.strip()]
+        if not raw_lines:
+            continue
+
+        # Style 1 & 2 standalone "부록" divider page
+        if raw_lines == ["부록"] or raw_lines == ["부 록"] or (
+            len(raw_lines) == 2 and re.fullmatch(r"\d+", raw_lines[0]) and raw_lines[1] in ("부록", "부 록")
+        ):
+            in_appendix = True
+            starts.append((pno, "부록", "부록"))
+            continue
+
+        # Style 1: Roman numeral divider page (e.g. "생성형 인공지능\nⅠ")
+        if len(raw_lines) <= 6 and raw_lines[-1] in roman_set:
+            roman = raw_lines[-1]
+            title_txt = re.sub(r"\s+", " ", " ".join(raw_lines[:-1])).strip()
+            full_t = f"{roman}. {title_txt}" if title_txt else roman
+            starts.append((pno, full_t, full_t))
+            continue
+
+        # Style 1: Inline appendix start (`부록1`..`부록9` in top 5 or bottom 6 lines)
+        if in_appendix:
+            app_hit: tuple[str, str] | None = None
+            for idx_l, ln in enumerate(raw_lines):
+                m_ap = re.fullmatch(r"부록\s*(\d+)", ln)
+                if m_ap and (idx_l < 6 or idx_l >= len(raw_lines) - 6):
+                    anum = m_ap.group(1)
+                    if anum in seen_appendix_nums:
+                        break
+                    # Collect title line(s) right before `부록N`
+                    t_cands: list[str] = []
+                    for back in range(idx_l - 1, max(-1, idx_l - 4), -1):
+                        cand = raw_lines[back]
+                        if (
+                            re.fullmatch(r"\d+", cand)
+                            or cand in tab_tokens
+                            or cand.startswith(("•", "-", "※", "◎"))
+                        ):
+                            break
+                        if len(cand) > 40 or cand.endswith(("함", "음", "임", "됨", "다.", "요.", "함.", "음.", "임.", "됨.")):
+                            break
+                        t_cands.append(cand)
+                    t_cands.reverse()
+                    atitle = re.sub(r"\s+", " ", " ".join(t_cands)).strip()
+                    seen_appendix_nums.add(anum)
+                    app_hit = (anum, f"부록{anum} {atitle}" if atitle else f"부록{anum}")
+                    break
+            if app_hit is not None:
+                # Replace preceding bare "부록" divider entry if it was within 2 pages
+                if starts and starts[-1][1] == "부록" and pno - starts[-1][0] <= 2:
+                    starts[-1] = (starts[-1][0], app_hit[1], app_hit[1])
+                else:
+                    starts.append((pno, app_hit[1], app_hit[1]))
+                continue
+
+        # Style 2: Numeric chapter divider page (e.g. "주요\n용어\n정의\n1")
+        if len(raw_lines) <= 5 and re.fullmatch(r"[1-9]", raw_lines[-1]) and len(raw_lines) >= 2:
+            cnum = raw_lines[-1]
+            body_l = raw_lines[:-1]
+            if not any(re.fullmatch(r"\d+", x) for x in body_l) and all(len(x) <= 28 for x in body_l):
+                ctitle = re.sub(r"\s+", " ", " ".join(body_l)).strip()
+                if ctitle and "안내서" not in ctitle:
+                    full_t = f"{cnum}. {ctitle}"
+                    starts.append((pno, full_t, full_t))
+                    continue
+
+        # Style 3: Vertical-tabbed divider page (`제1장`..`제6장`, `Q&A`, `부록1`..`부록6`)
+        if len(raw_lines) <= 12 and raw_lines[-1] == "Q&A" and raw_lines.count("Q&A") >= 2:
+            if not starts or starts[-1][1] != "Q&A":
+                starts.append((pno, "Q&A", "Q&A"))
+            continue
+        stripped = _strip_margin_tabs(raw_lines)
+        # Drop leading page number if present
+        if stripped and re.fullmatch(r"\d{1,3}", stripped[0]):
+            stripped = stripped[1:]
+        if 1 <= len(stripped) <= 6:
+            last = stripped[-1]
+            if re.fullmatch(r"제\d+장", last) and len(stripped) >= 2:
+                ctitle = re.sub(r"\s+", " ", " ".join(stripped[:-1])).strip()
+                full_t = f"{last} {ctitle}"
+                if not starts or starts[-1][1] != full_t:
+                    starts.append((pno, full_t, full_t))
+                continue
+            if last == "Q&A" and len(stripped) == 1:
+                if not starts or starts[-1][1] != "Q&A":
+                    starts.append((pno, "Q&A", "Q&A"))
+                continue
+            m_ap3 = re.fullmatch(r"부록\s*(\d+)", last)
+            if m_ap3 and len(stripped) >= 2:
+                anum = m_ap3.group(1)
+                atitle = re.sub(r"\s+", " ", " ".join(stripped[:-1])).strip()
+                full_t = f"부록{anum} {atitle}"
+                if starts and starts[-1][1] == "부록" and pno - starts[-1][0] <= 2:
+                    starts[-1] = (starts[-1][0], full_t, full_t)
+                elif not starts or starts[-1][1] != full_t:
+                    starts.append((pno, full_t, full_t))
+                seen_appendix_nums.add(anum)
+                in_appendix = True
+                continue
+
+    if len(starts) < 3:
+        return _build_sections_from_headings_or_chunks(pages)
+
+    max_pno = max(p["pdf_page"] for p in pages)
+    sections: list[dict[str, Any]] = []
+    if starts[0][0] > 1:
+        fm = [p for p in pages if p["pdf_page"] < starts[0][0] and p.get("text")]
+        if fm:
+            sections.append(
+                {
+                    "section_id": "S001",
+                    "title": "서두 및 목차",
+                    "hierarchy": "서두 및 목차",
+                    "pdf_page_start": fm[0]["pdf_page"],
+                    "pdf_page_end": fm[-1]["pdf_page"],
+                    "pages": fm,
+                }
+            )
+
+    for idx_s, (sp, title, hier) in enumerate(starts):
+        ep = starts[idx_s + 1][0] - 1 if idx_s + 1 < len(starts) else max_pno
+        sp_pages = [p for p in pages if sp <= p["pdf_page"] <= ep and p.get("text")]
+        if not sp_pages:
+            continue
+        if len(sp_pages) > 30:
+            for sub_i in range(0, len(sp_pages), 20):
+                sub = sp_pages[sub_i : sub_i + 20]
+                part_idx = sub_i // 20 + 1
+                sections.append(
+                    {
+                        "section_id": f"S{len(sections) + 1:03d}",
+                        "title": f"{title} ({part_idx})",
+                        "hierarchy": f"{hier} ({part_idx})",
+                        "pdf_page_start": sub[0]["pdf_page"],
+                        "pdf_page_end": sub[-1]["pdf_page"],
+                        "pages": sub,
+                    }
+                )
+        else:
+            sections.append(
+                {
+                    "section_id": f"S{len(sections) + 1:03d}",
+                    "title": title,
+                    "hierarchy": hier,
+                    "pdf_page_start": sp_pages[0]["pdf_page"],
+                    "pdf_page_end": sp_pages[-1]["pdf_page"],
+                    "pages": sp_pages,
+                }
+            )
+    return sections
+
+
 def parse_generic_pdf_doc(
     pdf_path: Path,
     doc_out_dir: Path,
@@ -2001,7 +2347,14 @@ def parse_generic_pdf_doc(
     sec_dir = doc_out_dir / "sections"
     sec_dir.mkdir(parents=True, exist_ok=True)
 
-    pages, toc, method = _extract_pdf_pages_or_ocr(pdf_path, spec, ocr_cache_dir)
+    hint = spec.get("parser_hint", "auto")
+    if hint == "copyright_ai_cases":
+        pages, total_pdf_pages = _extract_spread_pdf_pages(pdf_path)
+        toc = []
+        method = "pymupdf_native_spread"
+    else:
+        pages, toc, method = _extract_pdf_pages_or_ocr(pdf_path, spec, ocr_cache_dir)
+        total_pdf_pages = len(pages)
     is_full_ocr = method == "windows_korean_ocr"
 
     # Statutory notice PDF (e.g., tm_priority_notice, batch_exam_notice, hague_formality_rules)
@@ -2073,8 +2426,14 @@ def parse_generic_pdf_doc(
         (doc_out_dir / "toc.md").write_text("\n".join(md) + "\n", encoding="utf-8")
         return {"toc": toc_data, "chunks": chunks}
 
-    # Bookmark-based, dedicated design_exam / patent_tech_guide, or heading/window-based PDF
-    if doc_id == "design_exam":
+    # Bookmark-based, dedicated design_exam / patent_tech_guide / copyright, or heading/window-based PDF
+    if hint == "copyright_ai_cases":
+        sections = _build_sections_copyright_ai_cases(pages)
+        used_method = f"{method}_cases"
+    elif hint == "copyright_guide":
+        sections = _build_sections_copyright_guide(pages)
+        used_method = f"{method}_copyright_chapters"
+    elif doc_id == "design_exam":
         sections = _build_sections_design_exam(pages)
         used_method = f"{method}_design_headers"
     elif len(toc) >= 10:
@@ -2099,7 +2458,14 @@ def parse_generic_pdf_doc(
         sec_has_ocr = is_full_ocr or any(p.get("ocr") for p in sec["pages"])
         sec_ocr_tag = " [WinOCR]" if sec_has_ocr else ""
         cit = f"{spec['title']}({spec['edition']}) {sec['hierarchy']}, PDF {p_str}{sec_ocr_tag}"
-        full_txt = "\n\n".join(f"[PDF p.{p['pdf_page']}]\n{p['text']}" for p in sec["pages"])
+
+        def _page_hdr(p: dict[str, Any]) -> str:
+            side = p.get("spread_side")
+            if side in ("L", "R"):
+                return f"[PDF p.{p['pdf_page']} ({'좌' if side == 'L' else '우'})]"
+            return f"[PDF p.{p['pdf_page']}]"
+
+        full_txt = "\n\n".join(f"{_page_hdr(p)}\n{p['text']}" for p in sec["pages"])
         total_chars += len(full_txt)
         for p in sec["pages"]:
             if _is_page_broken_cmap(p["text"]):
@@ -2139,7 +2505,7 @@ def parse_generic_pdf_doc(
                     "title": f"{spec['title']} | {sec['hierarchy']}",
                     "hierarchy": sec["hierarchy"],
                     "citation": cit,
-                    "pdf_pages": [p["pdf_page"] for p in sec["pages"]],
+                    "pdf_pages": sorted({p["pdf_page"] for p in sec["pages"]}),
                     "text": full_txt,
                 }
             )
@@ -2148,13 +2514,15 @@ def parse_generic_pdf_doc(
                 if len(p["text"]) < 25:
                     continue
                 p_ocr_tag = " [WinOCR]" if (is_full_ocr or p.get("ocr")) else ""
+                side = p.get("spread_side")
+                side_lbl = f" {'좌' if side == 'L' else '우'}" if side in ("L", "R") else ""
                 chunks.append(
                     {
                         "doc_id": doc_id,
                         "domain": domain,
                         "section_id": sid,
                         "pdf_page": p["pdf_page"],
-                        "title": f"{spec['title']} | {sec['hierarchy']} (p.{p['pdf_page']})",
+                        "title": f"{spec['title']} | {sec['hierarchy']} (p.{p['pdf_page']}{side_lbl})",
                         "hierarchy": sec["hierarchy"],
                         "citation": f"{spec['title']}({spec['edition']}) {sec['hierarchy']}, PDF p.{p['pdf_page']}{p_ocr_tag}",
                         "pdf_pages": [p["pdf_page"]],
@@ -2174,7 +2542,7 @@ def parse_generic_pdf_doc(
         "edition": spec["edition"],
         "extraction_method": used_method,
         "text_quality": q,
-        "total_pages": len(pages),
+        "total_pages": total_pdf_pages,
         "section_count": len(toc_entries),
         "extracted_chars": total_chars,
         "sections": toc_entries,
@@ -2182,7 +2550,7 @@ def parse_generic_pdf_doc(
     _write_json(doc_out_dir / "toc.json", toc_data)
     md = [
         f"# {spec['title']} ({spec['edition']})",
-        f"- 추출방식: `{used_method}` | 총 {len(pages)}쪽 | {len(toc_entries)}개 섹션",
+        f"- 추출방식: `{used_method}` | 총 {total_pdf_pages}쪽 | {len(toc_entries)}개 섹션",
         "",
     ] + [f"- `{s['section_id']}` **{s['hierarchy']}** (PDF p.{s['pdf_page_start']}~{s['pdf_page_end']})" for s in toc_entries]
     (doc_out_dir / "toc.md").write_text("\n".join(md) + "\n", encoding="utf-8")
@@ -2374,10 +2742,10 @@ def build_all_documents(
 
     # Human/agent readable catalog.md
     cat = [
-        "# 지식재산처(MOIP, 구 KIPO) 공식 규정·심사기준 통합 카탈로그",
+        "# 한국 지식재산(MOIP · law.go.kr · 특허심판원 · 문체부/한국저작권위원회) 공식 규정·안내서 통합 카탈로그",
         "",
         f"- **빌드 시각**: `{meta['built_at_kst']}`",
-        f"- **총 수록 공식 문서**: `{meta['total_documents']}종` (특허·실용신안 / 디자인 / 상표 / 공통 절차·등록 / 심판)",
+        f"- **총 수록 공식 문서**: `{meta['total_documents']}종` (특허·실용신안 / 디자인 / 상표 / 공통 절차·등록·수수료 / 심판 / 저작권)",
         f"- **총 검색 청크**: `{meta['total_chunks']:,}개` | **구조화 DB 용량**: `{meta['data_guides_size_mb']} MB` (최대 단일 파일 `{meta['largest_file']['size_mb']} MB`)",
         f"- **무결성 검증**: `{'PASS' if meta['all_checks_passed'] else 'CHECK_REQUIRED'}`",
         "",

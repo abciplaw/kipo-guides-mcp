@@ -10,11 +10,11 @@
   },
   "package": {
     "name": "kipo-guides-mcp",
-    "version": "1.2.1",
+    "version": "1.3.0",
     "license": "Apache-2.0",
     "runtime": "python>=3.10 (stdlib only)",
     "transport": "stdio",
-    "copyright_model": "code-only; official MOIP (formerly KIPO) and law.go.kr documents downloaded and indexed locally by user"
+    "copyright_model": "code-only; official MOIP (formerly KIPO), law.go.kr, and copyright.or.kr documents downloaded and indexed locally by user"
   },
   "domains": {
     "patent": 20,
@@ -22,20 +22,21 @@
     "trademark": 12,
     "common": 9,
     "trial": 1,
-    "total_documents": 53
+    "copyright": 5,
+    "total_documents": 58
   },
   "mcp_tools": [
     {
       "name": "kipo_ip_list_docs",
-      "description": "List 53 official MOIP (formerly KIPO), law.go.kr, and IPTAB documents (including Patent Fee Rules split by effective date, Patent Act Enforcement Rules/forms, and 2027.1.1 revisions) across 5 domains with editions and source URLs"
+      "description": "List 58 official MOIP (formerly KIPO), law.go.kr, IPTAB, and MCST/KCC documents (including Generative AI Copyright Q&A Casebook & 4 Guides, Patent Fee Rules split by effective date, Patent Act Enforcement Rules/forms, and 2027.1.1 revisions) across 6 domains with editions and source URLs"
     },
     {
       "name": "kipo_ip_get_toc",
-      "description": "Inspect structured table of contents (parts, chapters, articles, pages) of an official document"
+      "description": "Inspect structured table of contents (parts, chapters, articles, Q&A cases, pages) of an official document"
     },
     {
       "name": "kipo_ip_search",
-      "description": "Full-text keyword search across Korean patent, design, trademark, common procedure, and trial regulations with verbatim citations"
+      "description": "Full-text keyword search across Korean patent, design, trademark, common procedure, trial, and generative AI copyright guides with verbatim citations"
     },
     {
       "name": "kipo_ip_get_section",
