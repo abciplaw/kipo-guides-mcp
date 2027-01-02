@@ -25,7 +25,11 @@ from kipo_guides.downloader import (  # noqa: E402
     parse_latest_content_edition,
 )
 from kipo_guides.engine import GuidesHubEngine  # noqa: E402
-from kipo_guides.parsers import _extract_page_char_sorted, _split_statutory_articles  # noqa: E402
+from kipo_guides.parsers import (  # noqa: E402
+    _build_sections_patent_tech_guide,
+    _extract_page_char_sorted,
+    _split_statutory_articles,
+)
 
 
 def _write_json(path: Path, obj: object) -> None:
@@ -354,6 +358,45 @@ class TestPublicCodeOnlyRepo(unittest.TestCase):
         self.assertTrue(de["download_url"].endswith("seq=8&fileNum=8"))
         self.assertIn("2027.01.01", de["edition"])
 
+        sample_tech_guide_html = '''
+        <h3 class="mtit">기술분야별 심사실무가이드<span>(2026.12)</span></h3>
+        <div class="mtitle"><span>기술분야별 심사실무가이드</span>
+        <a class="btn" href="/ko/kpoContFileDown.do?seq=5&amp;fileNum=1" title="PDF 다운로드">PDF</a></div>
+        <ul class="list_01">
+          <li>제1부. 인공지능 분야</li>
+          <li>제15부. 컴퓨터 소프트웨어 분야</li>
+          <li>제18부. 이차전지 분야</li>
+        </ul>
+        '''
+        tg = parse_latest_content_edition(sample_tech_guide_html, "patent_tech_guide")
+        self.assertIsNotNone(tg)
+        assert tg is not None
+        self.assertTrue(tg["download_url"].endswith("seq=5&fileNum=1"))
+        self.assertIn("2026.12", tg["edition"])
+        self.assertIn("제18부 이차전지", tg["edition"])
+        self.assertEqual(tg["filename"], "기술분야별_심사실무가이드_202612.pdf")
+
+    def test_patent_tech_guide_part_header_parser_without_bookmarks(self) -> None:
+        pages = [
+            {"pdf_page": 1, "text": "기술분야별 심사실무가이드\n목차"},
+            {"pdf_page": 2, "text": "제1부\n인공지능 분야"},
+            {"pdf_page": 3, "text": "1101\n제1부 인공지능 분야 개요"},
+            {"pdf_page": 4, "text": "1201\n2. 기재요건\n인공지능 관련 발명 기재요건"},
+            {"pdf_page": 5, "text": "제2부\n사물인터넷 분야"},
+            {"pdf_page": 6, "text": "2201\n2. 기재요건\nIoT 기재요건"},
+            {"pdf_page": 7, "text": "제3부\n바이오 분야"},
+            {"pdf_page": 8, "text": "제4부\n식물 분야"},
+            {"pdf_page": 9, "text": "제15부\n컴퓨터 소프트웨어 분야"},
+            {"pdf_page": 10, "text": "제15부 컴퓨터 소프트웨어 분야\n15201\n2. 기재요건\n컴퓨터프로그램 제품"},
+            {"pdf_page": 11, "text": "기타(구 기술분야별 심사기준)\n목 차"},
+            {"pdf_page": 12, "text": "기타(구 기술분야별 심사기준)\n17\n제4장 기능성음용수관련발명"},
+        ]
+        secs = _build_sections_patent_tech_guide(pages)
+        hiers = [s["hierarchy"] for s in secs]
+        self.assertIn("제1부 인공지능 분야 > 2. 기재요건", hiers)
+        self.assertIn("제15부 컴퓨터 소프트웨어 분야 > 2. 기재요건", hiers)
+        self.assertIn("기타(구 기술분야별 심사기준) > 제4장 기능성음용수관련발명", hiers)
+
     def test_missing_data_guides_helpful_error(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             eng = GuidesHubEngine(guides_dir=Path(td))
@@ -435,7 +478,7 @@ class TestPublicCodeOnlyRepo(unittest.TestCase):
             lines = [ln for ln in proc.stdout.decode("utf-8").splitlines() if ln.strip()]
             self.assertEqual(len(lines), len(reqs))
             resps = [json.loads(ln) for ln in lines]
-            self.assertEqual(resps[0]["result"]["serverInfo"], {"name": "kipo-guides-mcp", "version": "1.2.0"})
+            self.assertEqual(resps[0]["result"]["serverInfo"], {"name": "kipo-guides-mcp", "version": "1.2.1"})
             self.assertEqual(len(resps[1]["result"]["tools"]), 7)
             for r in resps[2:]:
                 self.assertFalse(r["result"]["isError"], f"MCP tool call failed: {r}")

@@ -1744,6 +1744,132 @@ def _build_sections_design_exam(pages: list[dict[str, Any]]) -> list[dict[str, A
     return sections
 
 
+def _build_sections_patent_tech_guide(pages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Dedicated Part/Chapter parser for 기술분야별 심사실무가이드 PDFs without embedded bookmarks.
+
+    Detects Part divider pages (`제N부` + field name), `{part_no}{chap_no}01` chapter starts
+    (`2. 기재요건`, `3. 특허요건`, ..., `[부록]`), and `기타(구 기술분야별 심사기준)` chapters.
+    """
+    part_div_re = re.compile(r"^제\s*(\d+)\s*부$")
+    chap_title_re = re.compile(r"^([2-9])\.\s+(\S.*)$")
+    etc_chap_re = re.compile(r"^제\s*\d+\s*장\s*\S.*")
+
+    first_part_idx: int | None = None
+    part_starts: dict[int, tuple[int, str]] = {}
+    etc_start_pno: int | None = None
+
+    for idx, pg in enumerate(pages):
+        pno = pg["pdf_page"]
+        lines = [ln.strip() for ln in pg["text"].splitlines() if ln.strip()]
+        if not lines:
+            continue
+        m_p = part_div_re.match(lines[0])
+        if m_p and len(lines) <= 4:
+            pnum = int(m_p.group(1))
+            pname = re.sub(r"\s+", " ", " ".join(lines[1:])).strip()
+            part_starts[pno] = (pnum, f"제{pnum}부 {pname}" if pname else f"제{pnum}부")
+            if first_part_idx is None:
+                first_part_idx = idx
+            continue
+        if etc_start_pno is None and lines[0].startswith("기타(") and any("목" in ln and "차" in ln for ln in lines[:4]):
+            etc_start_pno = pno
+
+    if len(part_starts) < 5 or first_part_idx is None:
+        return _build_sections_from_headings_or_chunks(pages)
+
+    sections: list[dict[str, Any]] = []
+    fm = [pages[i] for i in range(0, first_part_idx) if pages[i]["text"]]
+    if fm:
+        sections.append(
+            {
+                "section_id": "S001",
+                "title": "서두 및 목차",
+                "hierarchy": "서두 및 목차",
+                "pdf_page_start": fm[0]["pdf_page"],
+                "pdf_page_end": fm[-1]["pdf_page"],
+                "pages": fm,
+            }
+        )
+
+    groups: list[tuple[str, str, list[dict[str, Any]]]] = []
+    cur_part_no = 0
+    cur_part = ""
+    cur_chap = ""
+    in_etc = False
+
+    for idx in range(first_part_idx, len(pages)):
+        pg = pages[idx]
+        pno = pg["pdf_page"]
+        lines = [ln.strip() for ln in pg["text"].splitlines() if ln.strip()]
+
+        if pno in part_starts:
+            cur_part_no, cur_part = part_starts[pno]
+            cur_chap = "1. 개요"
+            in_etc = False
+        elif etc_start_pno is not None and pno == etc_start_pno:
+            cur_part_no = 0
+            cur_part = "기타(구 기술분야별 심사기준)"
+            cur_chap = "목차"
+            in_etc = True
+        elif in_etc and lines:
+            for ln in lines[:4]:
+                if etc_chap_re.match(ln) and "삭제됨" not in ln and "·" not in ln and len(ln) <= 55:
+                    cur_chap = re.sub(r"\s+", " ", ln).strip()
+                    break
+        elif cur_part_no > 0 and lines:
+            code = next((ln for ln in lines[:4] if re.fullmatch(r"\d{4,5}", ln)), "")
+            prefix = str(cur_part_no)
+            if code.startswith(prefix) and len(code) == len(prefix) + 3 and code.endswith("01"):
+                chap_digit = code[len(prefix)]
+                if chap_digit in "23456789":
+                    for ln in lines[:8]:
+                        if len(ln) > 50 or "·" in ln or "..." in ln:
+                            continue
+                        m_c = chap_title_re.match(ln)
+                        if m_c and m_c.group(1) == chap_digit:
+                            cur_chap = re.sub(r"\s+", " ", ln).strip()
+                            break
+                        if ln == "[부록]":
+                            cur_chap = "[부록]"
+                            break
+
+        if not pg["text"]:
+            continue
+        if groups and groups[-1][0] == cur_part and groups[-1][1] == cur_chap:
+            groups[-1][2].append(pg)
+        else:
+            groups.append((cur_part, cur_chap, [pg]))
+
+    for pt, ch, gpages in groups:
+        hier = pt if not ch or pt == ch else f"{pt} > {ch}"
+        if len(gpages) > 45:
+            for sub_i in range(0, len(gpages), 30):
+                sub = gpages[sub_i : sub_i + 30]
+                pi = sub_i // 30 + 1
+                sections.append(
+                    {
+                        "section_id": f"S{len(sections) + 1:03d}",
+                        "title": f"{ch} ({pi})",
+                        "hierarchy": f"{hier} ({pi})",
+                        "pdf_page_start": sub[0]["pdf_page"],
+                        "pdf_page_end": sub[-1]["pdf_page"],
+                        "pages": sub,
+                    }
+                )
+        else:
+            sections.append(
+                {
+                    "section_id": f"S{len(sections) + 1:03d}",
+                    "title": ch,
+                    "hierarchy": hier,
+                    "pdf_page_start": gpages[0]["pdf_page"],
+                    "pdf_page_end": gpages[-1]["pdf_page"],
+                    "pages": gpages,
+                }
+            )
+    return sections
+
+
 def _build_sections_from_headings_or_chunks(pages: list[dict[str, Any]], chunk_pages: int = 12) -> list[dict[str, Any]]:
     """Detect major part/chapter headings on PDF pages, or fall back to clean fixed page windows."""
     non_empty = [p for p in pages if p["text"]]
@@ -1947,13 +2073,16 @@ def parse_generic_pdf_doc(
         (doc_out_dir / "toc.md").write_text("\n".join(md) + "\n", encoding="utf-8")
         return {"toc": toc_data, "chunks": chunks}
 
-    # Bookmark-based, dedicated design_exam, or heading/window-based PDF
+    # Bookmark-based, dedicated design_exam / patent_tech_guide, or heading/window-based PDF
     if doc_id == "design_exam":
         sections = _build_sections_design_exam(pages)
         used_method = f"{method}_design_headers"
     elif len(toc) >= 10:
         sections = _build_sections_from_bookmarks(pages, toc)
         used_method = f"{method}_bookmarks"
+    elif doc_id == "patent_tech_guide":
+        sections = _build_sections_patent_tech_guide(pages)
+        used_method = f"{method}_part_headers"
     else:
         sections = _build_sections_from_headings_or_chunks(pages)
         used_method = f"{method}_headings"

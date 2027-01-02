@@ -11,7 +11,7 @@ from .engine import VALID_DOMAINS, GuidesHubEngine, resolve_default_guides_dir
 
 SERVER_INFO = {
     "name": "kipo-guides-mcp",
-    "version": "1.2.0",
+    "version": "1.2.1",
 }
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")

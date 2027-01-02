@@ -186,8 +186,8 @@ STATIC_SOURCES: list[SourceSpec] = [
         doc_id="patent_tech_guide",
         domain="patent",
         title="기술분야별 심사실무가이드",
-        edition="2026.03. 기준 (제1부 인공지능 ~ 제12부 반도체)",
-        filename="기술분야별_심사실무가이드_202603.pdf",
+        edition="2026.12. 기준 (제1부 인공지능 ~ 제18부 이차전지)",
+        filename="기술분야별_심사실무가이드_202612.pdf",
         expected_format="pdf",
         source_page_url=f"{BASE_URL}/ko/kpoContentView.do?menuCd=SCD0200147",
         download_url=f"{BASE_URL}/ko/kpoContFileDown.do?seq=5&fileNum=1",
@@ -1043,6 +1043,7 @@ DYNAMIC_CONTENT_DOC_IDS = frozenset(
         "design_exam",
         "tm_exam",
         "patent_exam",
+        "patent_tech_guide",
     }
 )
 
@@ -1097,6 +1098,32 @@ def parse_latest_content_edition(html: str, doc_id: str) -> dict[str, str] | Non
             "filename": f"유사상품_심사기준_{yr}.pdf",
             "year": yr,
         }
+
+    if doc_id == "patent_tech_guide":
+        m_date = re.search(
+            r"기술분야별\s*심사실무가이드\s*(?:<span>)?\s*\((\d{4}\.\d{2}(?:\.\d{2})?)\)",
+            html,
+        )
+        m_link = re.search(
+            r'href="(/ko/kpoContFileDown\.do\?seq=5&(?:amp;)?fileNum=(\d+))"',
+            html,
+        )
+        if not m_link:
+            return None
+        href_clean = m_link.group(1).replace("&amp;", "&")
+        parts = re.findall(r"<li>\s*(제\d+부\.\s*[^<]+?)\s*</li>", html)
+        out_tg: dict[str, str] = {"download_url": f"{BASE_URL}{href_clean}"}
+        if m_date:
+            dstr = m_date.group(1)
+            compact = dstr.replace(".", "")
+            if len(parts) >= 2:
+                first_p = re.sub(r"\.\s*", " ", parts[0]).replace(" 분야", "").replace("분야", "").strip()
+                last_p = re.sub(r"\.\s*", " ", parts[-1]).replace(" 분야", "").replace("분야", "").strip()
+                out_tg["edition"] = f"{dstr}. 기준 ({first_p} ~ {last_p})"
+            else:
+                out_tg["edition"] = f"{dstr}. 기준 (지식재산처)"
+            out_tg["filename"] = f"기술분야별_심사실무가이드_{compact}.pdf"
+        return out_tg
 
     single_doc_patterns = {
         "design_exam": (r"디자인\s*심사기준", "8", "디자인_심사기준"),
@@ -1158,10 +1185,10 @@ def _resolve_live_content_spec(spec: SourceSpec, page_cache: dict[str, str]) -> 
         print(
             f"[DISCOVERED] {spec.doc_id}: upgraded edition -> {resolved.get('edition', new_url)} ({new_url})"
         )
-    elif resolved.get("edition") and spec.doc_id in ("design_exam", "tm_exam", "patent_exam"):
+    elif resolved.get("edition") and spec.doc_id in ("design_exam", "tm_exam", "patent_exam", "patent_tech_guide"):
         # Same download URL, keep static filename/edition unless date changed
-        m_old = re.search(r"(\d{4}\.\d{2}\.\d{2})", spec.edition)
-        m_new = re.search(r"(\d{4}\.\d{2}\.\d{2})", resolved["edition"])
+        m_old = re.search(r"(\d{4}\.\d{2}(?:\.\d{2})?)", spec.edition)
+        m_new = re.search(r"(\d{4}\.\d{2}(?:\.\d{2})?)", resolved["edition"])
         if m_old and m_new and m_new.group(1) > m_old.group(1):
             updates["edition"] = resolved["edition"]
             if resolved.get("filename"):

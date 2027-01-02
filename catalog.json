@@ -10,7 +10,7 @@
   },
   "package": {
     "name": "kipo-guides-mcp",
-    "version": "1.2.0",
+    "version": "1.2.1",
     "license": "Apache-2.0",
     "runtime": "python>=3.10 (stdlib only)",
     "transport": "stdio",
